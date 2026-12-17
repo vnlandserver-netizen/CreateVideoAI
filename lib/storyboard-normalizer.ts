@@ -1,0 +1,115 @@
+import type { AnimationBeat, AnimationScene, Storyboard } from "@/lib/types";
+
+const FPS = 24;
+const MIN_SCENE_FRAMES = 24;
+const MIN_BEAT_FRAMES = 3;
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+
+function allocateSceneDurations(scenes: AnimationScene[], totalFrames: number): number[] {
+  if (!scenes.length) return [];
+  const minimumTotal = scenes.length * MIN_SCENE_FRAMES;
+  if (minimumTotal > totalFrames) {
+    throw new Error("Requested duration is too short for the generated scene count.");
+  }
+
+  const remaining = totalFrames - minimumTotal;
+  const weights = scenes.map((scene) => Math.max(1, scene.durationFrames));
+  const weightTotal = weights.reduce((sum, value) => sum + value, 0);
+  const exactShares = weights.map((weight) => (remaining * weight) / weightTotal);
+  const wholeShares = exactShares.map(Math.floor);
+  let leftover = remaining - wholeShares.reduce((sum, value) => sum + value, 0);
+
+  const ranked = exactShares
+    .map((share, index) => ({ index, fraction: share - Math.floor(share) }))
+    .sort((a, b) => b.fraction - a.fraction || a.index - b.index);
+
+  for (let index = 0; index < ranked.length && leftover > 0; index += 1, leftover -= 1) {
+    wholeShares[ranked[index].index] += 1;
+  }
+
+  return wholeShares.map((share) => MIN_SCENE_FRAMES + share);
+}
+
+function uniqueId(candidate: string, fallback: string, used: Set<string>): string {
+  const base = (candidate.trim() || fallback).slice(0, 96);
+  if (!used.has(base)) {
+    used.add(base);
+    return base;
+  }
+  let suffix = 2;
+  let result = "";
+  do {
+    const tail = `-${suffix}`;
+    result = `${base.slice(0, 96 - tail.length)}${tail}`;
+    suffix += 1;
+  } while (used.has(result));
+  used.add(result);
+  return result;
+}
+
+function normalizeBeat(beat: AnimationBeat, oldDuration: number, newDuration: number, id: string): AnimationBeat {
+  const oldStart = clamp(Number.isFinite(beat.startFrame) ? Math.round(beat.startFrame) : 0, 0, Math.max(0, oldDuration - 1));
+  const oldEnd = clamp(Number.isFinite(beat.endFrame) ? Math.round(beat.endFrame) : oldStart + 1, oldStart + 1, Math.max(oldStart + 1, oldDuration));
+  const startRatio = oldStart / Math.max(1, oldDuration);
+  const endRatio = oldEnd / Math.max(1, oldDuration);
+  const startFrame = clamp(Math.round(startRatio * newDuration), 0, newDuration - 1);
+  const endFrame = clamp(Math.round(endRatio * newDuration), startFrame + 1, newDuration);
+  return { ...beat, id, startFrame, endFrame };
+}
+
+/**
+ * Fit all generated scenes into the exact requested project duration.
+ * Keeps scene proportions, scales beat timing with each scene, and guarantees
+ * unique IDs and valid non-empty beat intervals for the editor/compiler.
+ */
+export function normalizeStoryboardDuration(storyboard: Storyboard, requestedDurationSeconds: number): Storyboard {
+  const durationSeconds = clamp(Math.round(requestedDurationSeconds), 8, 60);
+  const totalFrames = durationSeconds * FPS;
+  const scenes = storyboard.scenes.slice(0, 6);
+  if (scenes.length < 2) throw new Error("A storyboard must contain at least two scenes.");
+
+  const sceneDurations = allocateSceneDurations(scenes, totalFrames);
+  const usedSceneIds = new Set<string>();
+  const normalizedScenes = scenes.map((scene, sceneIndex) => {
+    const oldDuration = Math.max(1, Math.round(scene.durationFrames));
+    const newDuration = sceneDurations[sceneIndex];
+    const sceneId = uniqueId(scene.id, `scene-${sceneIndex + 1}`, usedSceneIds);
+    const usedBeatIds = new Set<string>();
+    const preparedBeats = scene.beats
+      .slice(0, 6)
+      .map((beat, beatIndex) => normalizeBeat(
+        beat,
+        oldDuration,
+        newDuration,
+        uniqueId(beat.id, `${sceneId}-beat-${beatIndex + 1}`, usedBeatIds)
+      ))
+      .sort((a, b) => a.startFrame - b.startFrame || a.endFrame - b.endFrame);
+
+    if (preparedBeats.length < 2) {
+      throw new Error(`Scene ${sceneIndex + 1} must contain at least two usable beats.`);
+    }
+
+    // AI output can contain overlapping beats even when every interval is individually
+    // valid. Pack them into a readable, non-overlapping sequence while reserving at
+    // least one frame for each remaining beat.
+    let cursor = 0;
+    const beats = preparedBeats.map((beat, beatIndex) => {
+      const remainingBeats = preparedBeats.length - beatIndex - 1;
+      const latestEnd = newDuration - remainingBeats * MIN_BEAT_FRAMES;
+      const latestStart = latestEnd - MIN_BEAT_FRAMES;
+      const startFrame = clamp(Math.max(beat.startFrame, cursor), cursor, latestStart);
+      const endFrame = clamp(Math.max(beat.endFrame, startFrame + MIN_BEAT_FRAMES), startFrame + MIN_BEAT_FRAMES, latestEnd);
+      cursor = endFrame;
+      return { ...beat, startFrame, endFrame };
+    });
+
+    return { ...scene, id: sceneId, durationFrames: newDuration, beats };
+  });
+
+  return {
+    ...storyboard,
+    durationSeconds,
+    characters: ["vector", "raze"],
+    scenes: normalizedScenes
+  };
+}

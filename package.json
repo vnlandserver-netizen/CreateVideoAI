@@ -1,0 +1,37 @@
+{
+  "name": "stickforge-ai",
+  "version": "0.4.6",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "npm run typecheck",
+    "typecheck": "tsc --noEmit",
+    "test:rig": "node scripts/test-rig-engine.cjs",
+    "test:project": "node scripts/test-project-storage.cjs",
+    "test:storyboard": "node scripts/test-storyboard-normalizer.cjs",
+    "test": "npm run test:syntax && npm run test:rig && npm run test:project && npm run test:storyboard && npm run test:beats && npm run test:security && npm run test:groq-config && npm run test:deployment-config",
+    "test:syntax": "node scripts/test-source-syntax.cjs",
+    "test:beats": "node scripts/test-beat-timeline.cjs",
+    "test:security": "node scripts/test-security.cjs",
+    "test:groq-config": "node scripts/test-groq-config.cjs",
+    "test:deployment-config": "node scripts/test-deployment-config.cjs"
+  },
+  "dependencies": {
+    "lucide-react": "1.92.0",
+    "next": "16.5.3",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "typescript": "^5.7.2"
+  },
+  "engines": {
+    "node": ">=20.9.0"
+  }
+}

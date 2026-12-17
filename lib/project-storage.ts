@@ -1,0 +1,141 @@
+import type { AnimationBeat, AnimationScene, CharacterId, EasingName, RigKeyframe, RigPose, Storyboard } from "@/lib/types";
+
+export interface SavedProject {
+  storyboard: Storyboard;
+  projectName: string;
+  idea: string;
+  durationSeconds: number;
+  intensity: "high" | "extreme";
+  model: string;
+  speed: "fast" | "extreme";
+}
+
+const POSE_KEYS: Array<keyof RigPose> = [
+  "rootX", "rootY", "rootRotation", "headRotation", "torsoRotation",
+  "leftUpperArm", "leftForearm", "rightUpperArm", "rightForearm",
+  "leftThigh", "leftShin", "rightThigh", "rightShin"
+];
+const EASINGS: EasingName[] = ["linear", "ease-in", "ease-out", "ease-in-out"];
+const MODELS = ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"];
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const isText = (value: unknown): value is string => typeof value === "string";
+const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+const isActor = (value: unknown): value is CharacterId => value === "vector" || value === "raze";
+export const MAX_PROJECT_JSON_BYTES = 5 * 1024 * 1024;
+const MAX_PROJECT_FRAMES = 60 * 24;
+
+function isPoint(value: unknown): value is { x: number; y: number } {
+  return isRecord(value)
+    && isNumber(value.x) && value.x >= -200 && value.x <= 1160
+    && isNumber(value.y) && value.y >= -100 && value.y <= 640;
+}
+
+function isPose(value: unknown): value is RigPose {
+  if (!isRecord(value) || !POSE_KEYS.every((key) => isNumber(value[key]))) return false;
+  if ((value.rootX as number) < -200 || (value.rootX as number) > 1160) return false;
+  if ((value.rootY as number) < -100 || (value.rootY as number) > 640) return false;
+  return POSE_KEYS.filter((key) => key !== "rootX" && key !== "rootY")
+    .every((key) => Math.abs(value[key] as number) <= 180);
+}
+
+function isFootLocks(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!isRecord(value)) return false;
+  return ["leftFoot", "rightFoot"].every((key) => value[key] === undefined || value[key] === null || isPoint(value[key]));
+}
+
+function isRigKeyframe(value: unknown, durationFrames: number): value is RigKeyframe {
+  return isRecord(value)
+    && isText(value.id) && value.id.trim().length > 0 && value.id.length <= 120
+    && isNumber(value.frame)
+    && Number.isInteger(value.frame)
+    && value.frame >= 0
+    && value.frame <= durationFrames
+    && isActor(value.actor)
+    && isText(value.label) && value.label.trim().length > 0 && value.label.length <= 100
+    && EASINGS.includes(value.easing as EasingName)
+    && isPose(value.pose)
+    && isFootLocks(value.footLocks);
+}
+
+function isBeat(value: unknown, durationFrames: number): value is AnimationBeat {
+  return isRecord(value)
+    && isText(value.id) && value.id.trim().length > 0 && value.id.length <= 120
+    && isNumber(value.startFrame)
+    && Number.isInteger(value.startFrame)
+    && isNumber(value.endFrame)
+    && Number.isInteger(value.endFrame)
+    && value.startFrame >= 0
+    && value.endFrame > value.startFrame
+    && value.endFrame <= durationFrames
+    && (isActor(value.actor) || value.actor === "both")
+    && isText(value.action) && value.action.trim().length > 0 && value.action.length <= 240
+    && isText(value.move) && value.move.trim().length > 0 && value.move.length <= 240
+    && isText(value.target) && value.target.trim().length > 0 && value.target.length <= 240
+    && isText(value.effect) && value.effect.trim().length > 0 && value.effect.length <= 240
+    && isNumber(value.impact) && Number.isInteger(value.impact)
+    && value.impact >= 1
+    && value.impact <= 5;
+}
+
+function isScene(value: unknown): value is AnimationScene {
+  if (!isRecord(value)
+    || !isText(value.id) || value.id.trim().length < 1 || value.id.length > 120
+    || !isText(value.title) || value.title.trim().length < 1 || value.title.length > 100
+    || !isText(value.summary) || value.summary.trim().length < 1 || value.summary.length > 500
+    || !isNumber(value.durationFrames) || !Number.isInteger(value.durationFrames)
+    || value.durationFrames < 24 || value.durationFrames > MAX_PROJECT_FRAMES
+    || !Array.isArray(value.beats) || value.beats.length < 1 || value.beats.length > 32) return false;
+  if (!value.beats.every((beat) => isBeat(beat, value.durationFrames as number))) return false;
+  if (new Set(value.beats.map((beat) => isRecord(beat) ? beat.id : null)).size !== value.beats.length) return false;
+  const orderedBeats = [...value.beats] as AnimationBeat[];
+  orderedBeats.sort((a, b) => a.startFrame - b.startFrame || a.endFrame - b.endFrame);
+  for (let index = 1; index < orderedBeats.length; index += 1) {
+    if (orderedBeats[index].startFrame < orderedBeats[index - 1].endFrame) return false;
+  }
+  if (value.rigKeyframes === undefined) return true;
+  if (!Array.isArray(value.rigKeyframes) || value.rigKeyframes.length > (MAX_PROJECT_FRAMES + 1) * 2 || !value.rigKeyframes.every((keyframe) => isRigKeyframe(keyframe, value.durationFrames as number))) return false;
+  const keyframes = value.rigKeyframes as RigKeyframe[];
+  if (new Set(keyframes.map((keyframe) => keyframe.id)).size !== keyframes.length) return false;
+  if (new Set(keyframes.map((keyframe) => `${keyframe.actor}:${keyframe.frame}`)).size !== keyframes.length) return false;
+  return true;
+}
+
+export function parseSavedProject(raw: string): SavedProject | null {
+  // Reject oversized strings before encoding, then enforce a true UTF-8 byte budget.
+  if (raw.length > MAX_PROJECT_JSON_BYTES) return null;
+  if (new TextEncoder().encode(raw).byteLength > MAX_PROJECT_JSON_BYTES) return null;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (!isRecord(value) || !isRecord(value.storyboard)) return null;
+    const source = value.storyboard;
+    if (!Array.isArray(source.scenes) || source.scenes.length < 1 || source.scenes.length > 6 || !source.scenes.every(isScene)) return null;
+    const scenes = source.scenes as AnimationScene[];
+    if (new Set(scenes.map((scene) => scene.id)).size !== scenes.length) return null;
+    const totalFrames = scenes.reduce((sum, scene) => sum + scene.durationFrames, 0);
+    if (totalFrames < 1 || totalFrames > MAX_PROJECT_FRAMES || totalFrames % 24 !== 0) return null;
+    const durationFromScenes = totalFrames / 24;
+    const durationSeconds = durationFromScenes;
+
+    const storyboard: Storyboard = {
+      title: isText(source.title) && source.title.trim() ? source.title.trim().slice(0, 100) : "Recovered animation",
+      logline: isText(source.logline) && source.logline.trim() ? source.logline.trim().slice(0, 320) : "Recovered local project.",
+      durationSeconds,
+      characters: ["vector", "raze"],
+      scenes
+    };
+
+    return {
+      storyboard,
+      projectName: isText(value.projectName) && value.projectName.trim() ? value.projectName.trim().slice(0, 120) : storyboard.title,
+      idea: isText(value.idea) ? value.idea.slice(0, 2400) : "",
+      // The scene timeline is authoritative; do not trust stale top-level duration metadata.
+      durationSeconds,
+      intensity: value.intensity === "high" ? "high" : "extreme",
+      model: isText(value.model) && MODELS.includes(value.model) ? value.model : "openai/gpt-oss-20b",
+      speed: value.speed === "extreme" ? "extreme" : "fast"
+    };
+  } catch {
+    return null;
+  }
+}

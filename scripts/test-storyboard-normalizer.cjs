@@ -1,0 +1,68 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const ts = require("typescript");
+
+function loadTs(relativePath) {
+  const source = fs.readFileSync(path.join(__dirname, "..", relativePath), "utf8");
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, esModuleInterop: true }
+  }).outputText;
+  const module = { exports: {} };
+  new Function("require", "module", "exports", compiled)((name) => require(name), module, module.exports);
+  return module.exports;
+}
+
+const { normalizeStoryboardDuration } = loadTs("lib/storyboard-normalizer.ts");
+const source = {
+  title: "Duration test",
+  logline: "A test storyboard with scene durations that do not match the user request.",
+  durationSeconds: 99,
+  characters: ["raze", "vector"],
+  scenes: [
+    { id: "same", title: "One", durationFrames: 120, summary: "First", beats: [
+      { id: "repeat", startFrame: -5, endFrame: 75, actor: "vector", action: "Punch", move: "dash", target: "raze", effect: "flash", impact: 4 },
+      { id: "repeat", startFrame: 42, endFrame: 500, actor: "raze", action: "Block", move: "guard", target: "vector", effect: "sparks", impact: 2 }
+    ] },
+    { id: "same", title: "Two", durationFrames: 240, summary: "Second", beats: [
+      { id: "b3", startFrame: 0, endFrame: 24, actor: "both", action: "Clash", move: "collision", target: "each other", effect: "shockwave", impact: 5 },
+      { id: "b4", startFrame: 220, endFrame: 240, actor: "vector", action: "Finish", move: "burst", target: "raze", effect: "impact", impact: 5 }
+    ] },
+    { id: "three", title: "Three", durationFrames: 60, summary: "Third", beats: [
+      { id: "b5", startFrame: 8, endFrame: 12, actor: "raze", action: "Kick", move: "sweep", target: "vector", effect: "dust", impact: 2 },
+      { id: "b6", startFrame: 16, endFrame: 42, actor: "vector", action: "Counter", move: "strike", target: "raze", effect: "spark", impact: 3 }
+    ] }
+  ]
+};
+
+for (const seconds of [8, 12, 20, 30, 45, 60]) {
+  const normalized = normalizeStoryboardDuration(source, seconds);
+  assert.equal(normalized.durationSeconds, seconds);
+  assert.equal(normalized.scenes.reduce((sum, scene) => sum + scene.durationFrames, 0), seconds * 24);
+  assert.ok(normalized.scenes.every((scene) => scene.durationFrames >= 24));
+  for (const scene of normalized.scenes) {
+    assert.ok(scene.beats.length >= 2);
+    assert.equal(new Set(scene.beats.map((beat) => beat.id)).size, scene.beats.length);
+    assert.ok(scene.beats.every((beat) => beat.startFrame >= 0 && beat.endFrame - beat.startFrame >= 3 && beat.endFrame <= scene.durationFrames), "every normalized beat must retain at least three frames for prep/action/recovery");
+    for (let index = 1; index < scene.beats.length; index += 1) {
+      assert.ok(scene.beats[index].startFrame >= scene.beats[index - 1].endFrame, "beats must not overlap after normalization");
+    }
+  }
+  assert.equal(new Set(normalized.scenes.map((scene) => scene.id)).size, normalized.scenes.length);
+  assert.deepEqual(normalized.characters, ["vector", "raze"]);
+  assert.ok(normalized.scenes.every((scene) => scene.id.length <= 96));
+  assert.ok(normalized.scenes.every((scene) => scene.beats.every((beat) => beat.id.length <= 96)));
+}
+
+const longDuplicateIds = structuredClone(source);
+const longId = "x".repeat(96);
+longDuplicateIds.scenes[0].id = longId;
+longDuplicateIds.scenes[1].id = longId;
+longDuplicateIds.scenes[0].beats[0].id = longId;
+longDuplicateIds.scenes[0].beats[1].id = longId;
+const boundedIds = normalizeStoryboardDuration(longDuplicateIds, 20);
+assert.ok(boundedIds.scenes.every((scene) => scene.id.length <= 96), "deduplicated scene IDs must stay within the 96-character schema bound");
+assert.ok(boundedIds.scenes.every((scene) => scene.beats.every((beat) => beat.id.length <= 96)), "deduplicated beat IDs must stay within the 96-character schema bound");
+
+assert.throws(() => normalizeStoryboardDuration({ ...source, scenes: [source.scenes[0]] }, 8));
+console.log("Storyboard normalizer tests passed (exact duration, minimum scene/beat length, non-overlapping beats, bounded unique IDs and character canon).");

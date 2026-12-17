@@ -1,0 +1,273 @@
+import type { CharacterId, FootLocks, RigHandleId, RigPose } from "@/lib/types";
+
+export interface Vec2 { x: number; y: number }
+export interface RigGeometry {
+  root: Vec2; hip: Vec2; shoulder: Vec2; head: Vec2;
+  leftElbow: Vec2; leftHand: Vec2; rightElbow: Vec2; rightHand: Vec2;
+  leftKnee: Vec2; leftFoot: Vec2; rightKnee: Vec2; rightFoot: Vec2;
+}
+export interface RigSegment { id: string; a: Vec2; b: Vec2; radius: number }
+export interface RigCollision { id: string; point: Vec2; distance: number; segments: [string, string] }
+
+const DEG = Math.PI / 180;
+const ARM_UPPER = 41;
+const ARM_LOWER = 34;
+const LEG_UPPER = 44;
+const LEG_LOWER = 44;
+const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+const add = (a: Vec2, b: Vec2): Vec2 => ({ x: a.x + b.x, y: a.y + b.y });
+const sub = (a: Vec2, b: Vec2): Vec2 => ({ x: a.x - b.x, y: a.y - b.y });
+const mul = (a: Vec2, k: number): Vec2 => ({ x: a.x * k, y: a.y * k });
+const length = (a: Vec2) => Math.hypot(a.x, a.y);
+
+function rotate(point: Vec2, degrees: number): Vec2 {
+  const angle = degrees * DEG;
+  return { x: point.x * Math.cos(angle) - point.y * Math.sin(angle), y: point.x * Math.sin(angle) + point.y * Math.cos(angle) };
+}
+
+function transformLocal(root: Vec2, local: Vec2, facing: number, rotation: number): Vec2 {
+  const transformed = rotate({ x: local.x * facing, y: local.y }, rotation);
+  return add(root, transformed);
+}
+
+function rigPoint(origin: Vec2, angleDegrees: number, segmentLength: number, facing: number, rotation: number): Vec2 {
+  const local = { x: Math.sin(angleDegrees * DEG) * segmentLength * facing, y: Math.cos(angleDegrees * DEG) * segmentLength };
+  return add(origin, rotate(local, rotation));
+}
+
+export function getRigGeometry(pose: RigPose, actor: CharacterId): RigGeometry {
+  const facing = actor === "vector" ? 1 : -1;
+  const root = { x: pose.rootX, y: pose.rootY };
+  const hip = transformLocal(root, { x: 0, y: -86 }, facing, pose.rootRotation);
+  const shoulderBase = transformLocal(root, { x: 0, y: -139 }, facing, pose.rootRotation);
+  const headBase = transformLocal(root, { x: 0, y: -181 }, facing, pose.rootRotation);
+  const shoulder = add(hip, rotate(sub(shoulderBase, hip), pose.torsoRotation));
+  const headNeck = add(hip, rotate(sub(headBase, hip), pose.torsoRotation));
+  const head = add(shoulder, rotate(sub(headNeck, shoulder), pose.headRotation));
+  const upperBodyRotation = pose.rootRotation + pose.torsoRotation;
+  const leftElbow = rigPoint(shoulder, pose.leftUpperArm, actor === "vector" ? 39 : 43, facing, upperBodyRotation);
+  const rightElbow = rigPoint(shoulder, pose.rightUpperArm, actor === "vector" ? 39 : 43, facing, upperBodyRotation);
+  const leftHand = rigPoint(leftElbow, pose.leftForearm, ARM_LOWER, facing, upperBodyRotation);
+  const rightHand = rigPoint(rightElbow, pose.rightForearm, ARM_LOWER, facing, upperBodyRotation);
+  const leftKnee = rigPoint(hip, pose.leftThigh, LEG_UPPER, facing, pose.rootRotation);
+  const rightKnee = rigPoint(hip, pose.rightThigh, LEG_UPPER, facing, pose.rootRotation);
+  const leftFoot = rigPoint(leftKnee, pose.leftShin, LEG_LOWER, facing, pose.rootRotation);
+  const rightFoot = rigPoint(rightKnee, pose.rightShin, LEG_LOWER, facing, pose.rootRotation);
+  return { root, hip, shoulder, head, leftElbow, leftHand, rightElbow, rightHand, leftKnee, leftFoot, rightKnee, rightFoot };
+}
+
+function circularDifference(a: number, b: number): number {
+  return Math.abs((((a - b) % 360) + 540) % 360 - 180);
+}
+
+/** Solve a two-segment chain using absolute segment angles in the rig's local frame. */
+export function solveTwoBoneAngles(origin: Vec2, target: Vec2, upperLength: number, lowerLength: number, facing: number, rotation: number, preferredUpper: number): [number, number] {
+  const local = rotate(sub(target, origin), -rotation);
+  local.x *= facing;
+  const rawDistance = length(local);
+  const minReach = Math.abs(upperLength - lowerLength) + 0.001;
+  const maxReach = upperLength + lowerLength - 0.001;
+  const distance = clamp(rawDistance, minReach, maxReach);
+  const targetAngle = Math.atan2(local.x, local.y);
+  const cosine = clamp((upperLength * upperLength + distance * distance - lowerLength * lowerLength) / (2 * upperLength * distance), -1, 1);
+  const offset = Math.acos(cosine);
+  const candidates = [targetAngle + offset, targetAngle - offset];
+  let best: { upper: number; lower: number; cost: number } | null = null;
+  for (const upperRad of candidates) {
+    const elbow = { x: Math.sin(upperRad) * upperLength, y: Math.cos(upperRad) * upperLength };
+    const remainder = { x: local.x - elbow.x, y: local.y - elbow.y };
+    const lowerRad = Math.atan2(remainder.x, remainder.y);
+    const upper = upperRad / DEG;
+    const lower = lowerRad / DEG;
+    const cost = circularDifference(upper, preferredUpper);
+    if (!best || cost < best.cost) best = { upper, lower, cost };
+  }
+  return [clamp(best?.upper ?? preferredUpper, -170, 170), clamp(best?.lower ?? 0, -170, 170)];
+}
+
+export function solveArmToTarget(pose: RigPose, actor: CharacterId, side: "left" | "right", target: Vec2): RigPose {
+  const geometry = getRigGeometry(pose, actor);
+  const facing = actor === "vector" ? 1 : -1;
+  const upperKey = side === "left" ? "leftUpperArm" : "rightUpperArm";
+  const lowerKey = side === "left" ? "leftForearm" : "rightForearm";
+  const lengths = [actor === "vector" ? 39 : 43, ARM_LOWER] as const;
+  const [upper, lower] = solveTwoBoneAngles(geometry.shoulder, target, lengths[0], lengths[1], facing, pose.rootRotation + pose.torsoRotation, pose[upperKey]);
+  return { ...pose, [upperKey]: upper, [lowerKey]: lower };
+}
+
+export function solveLegToTarget(pose: RigPose, actor: CharacterId, side: "left" | "right", target: Vec2): RigPose {
+  const geometry = getRigGeometry(pose, actor);
+  const facing = actor === "vector" ? 1 : -1;
+  const upperKey = side === "left" ? "leftThigh" : "rightThigh";
+  const lowerKey = side === "left" ? "leftShin" : "rightShin";
+  const [upper, lower] = solveTwoBoneAngles(geometry.hip, target, LEG_UPPER, LEG_LOWER, facing, pose.rootRotation, pose[upperKey]);
+  return { ...pose, [upperKey]: upper, [lowerKey]: lower };
+}
+
+export function applyFootLocks(pose: RigPose, actor: CharacterId, locks?: FootLocks): RigPose {
+  if (!locks) return pose;
+  let next = pose;
+  if (locks.leftFoot) next = solveLegToTarget(next, actor, "left", locks.leftFoot);
+  if (locks.rightFoot) next = solveLegToTarget(next, actor, "right", locks.rightFoot);
+  return next;
+}
+
+export function moveRigHandle(pose: RigPose, actor: CharacterId, handle: RigHandleId, target: Vec2, locks?: FootLocks): RigPose {
+  const geometry = getRigGeometry(pose, actor);
+  let next = { ...pose };
+  if (handle === "root") {
+    const requested = { ...next, rootX: clamp(target.x, 80, 880), rootY: clamp(target.y, 250, 460) };
+    if (locks && (locks.leftFoot || locks.rightFoot)) {
+      const origin = { x: pose.rootX, y: pose.rootY };
+      const delta = { x: requested.rootX - origin.x, y: requested.rootY - origin.y };
+      const isReachable = (progress: number) => {
+        const candidate = { ...pose, rootX: origin.x + delta.x * progress, rootY: origin.y + delta.y * progress };
+        const hip = getRigGeometry(candidate, actor).hip;
+        return ([locks.leftFoot, locks.rightFoot].filter(Boolean) as Vec2[]).every((anchor) => {
+          const distance = length(sub(anchor, hip));
+          return distance >= Math.abs(LEG_UPPER - LEG_LOWER) + 0.01 && distance <= LEG_UPPER + LEG_LOWER - 0.01;
+        });
+      };
+      if (!isReachable(1)) {
+        let low = 0;
+        let high = 1;
+        for (let index = 0; index < 18; index += 1) {
+          const middle = (low + high) / 2;
+          if (isReachable(middle)) low = middle; else high = middle;
+        }
+        requested.rootX = origin.x + delta.x * low;
+        requested.rootY = origin.y + delta.y * low;
+      }
+    }
+    return applyFootLocks(requested, actor, locks);
+  }
+  if (handle === "head") {
+    const neck = geometry.shoulder;
+    const headVector = sub(target, neck);
+    const baseVector = sub(geometry.head, neck);
+    const desired = Math.atan2(headVector.y, headVector.x) / DEG;
+    const baseline = Math.atan2(baseVector.y, baseVector.x) / DEG;
+    next.headRotation = clamp(pose.headRotation + (desired - baseline), -90, 90);
+    return applyFootLocks(next, actor, locks);
+  }
+  if (handle === "leftElbow" || handle === "rightElbow") {
+    const side = handle.startsWith("left") ? "left" : "right";
+    const upperKey = side === "left" ? "leftUpperArm" : "rightUpperArm";
+    const facing = actor === "vector" ? 1 : -1;
+    const delta = rotate(sub(target, geometry.shoulder), -(pose.rootRotation + pose.torsoRotation));
+    next[upperKey] = clamp(Math.atan2(delta.x * facing, delta.y) / DEG, -160, 160);
+    return applyFootLocks(next, actor, locks);
+  }
+  if (handle === "leftHand" || handle === "rightHand") {
+    return applyFootLocks(solveArmToTarget(next, actor, handle.startsWith("left") ? "left" : "right", target), actor, locks);
+  }
+  if (handle === "leftKnee" || handle === "rightKnee") {
+    const side = handle.startsWith("left") ? "left" : "right";
+    const upperKey = side === "left" ? "leftThigh" : "rightThigh";
+    const facing = actor === "vector" ? 1 : -1;
+    const delta = rotate(sub(target, geometry.hip), -pose.rootRotation);
+    next[upperKey] = clamp(Math.atan2(delta.x * facing, delta.y) / DEG, -150, 150);
+    return applyFootLocks(next, actor, locks);
+  }
+  if (handle === "leftFoot" || handle === "rightFoot") {
+    return applyFootLocks(solveLegToTarget(next, actor, handle.startsWith("left") ? "left" : "right", target), actor, locks);
+  }
+  return next;
+}
+
+export function rigSegments(geometry: RigGeometry): RigSegment[] {
+  return [
+    { id: "torso", a: geometry.hip, b: geometry.shoulder, radius: 8 },
+    { id: "leftUpperArm", a: geometry.shoulder, b: geometry.leftElbow, radius: 5.5 },
+    { id: "leftForearm", a: geometry.leftElbow, b: geometry.leftHand, radius: 5 },
+    { id: "rightUpperArm", a: geometry.shoulder, b: geometry.rightElbow, radius: 5.5 },
+    { id: "rightForearm", a: geometry.rightElbow, b: geometry.rightHand, radius: 5 },
+    { id: "leftThigh", a: geometry.hip, b: geometry.leftKnee, radius: 6 },
+    { id: "leftShin", a: geometry.leftKnee, b: geometry.leftFoot, radius: 5.5 },
+    { id: "rightThigh", a: geometry.hip, b: geometry.rightKnee, radius: 6 },
+    { id: "rightShin", a: geometry.rightKnee, b: geometry.rightFoot, radius: 5.5 }
+  ];
+}
+
+function closestPointOnSegment(point: Vec2, a: Vec2, b: Vec2): Vec2 {
+  const ab = sub(b, a);
+  const denominator = ab.x * ab.x + ab.y * ab.y || 1;
+  const t = clamp(((point.x - a.x) * ab.x + (point.y - a.y) * ab.y) / denominator, 0, 1);
+  return add(a, mul(ab, t));
+}
+
+function closestPointsOnSegments(p1: Vec2, q1: Vec2, p2: Vec2, q2: Vec2): [Vec2, Vec2] {
+  const d1 = sub(q1, p1);
+  const d2 = sub(q2, p2);
+  const denominator = d1.x * d2.y - d1.y * d2.x;
+  if (Math.abs(denominator) > 1e-8) {
+    const delta = sub(p2, p1);
+    const t = (delta.x * d2.y - delta.y * d2.x) / denominator;
+    const u = (delta.x * d1.y - delta.y * d1.x) / denominator;
+    if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+      const intersection = add(p1, mul(d1, t));
+      return [intersection, intersection];
+    }
+  }
+  const candidates: Array<[Vec2, Vec2]> = [
+    [p1, closestPointOnSegment(p1, p2, q2)],
+    [q1, closestPointOnSegment(q1, p2, q2)],
+    [closestPointOnSegment(p2, p1, q1), p2],
+    [closestPointOnSegment(q2, p1, q1), q2]
+  ];
+  candidates.sort((a, b) => length(sub(a[0], a[1])) - length(sub(b[0], b[1])));
+  return candidates[0];
+}
+
+export function detectRigCollisions(vectorPose: RigPose, razePose: RigPose): RigCollision[] {
+  const vectorSegments = rigSegments(getRigGeometry(vectorPose, "vector"));
+  const razeSegments = rigSegments(getRigGeometry(razePose, "raze"));
+  const collisions: RigCollision[] = [];
+  for (const first of vectorSegments) {
+    for (const second of razeSegments) {
+      const [pointA, pointB] = closestPointsOnSegments(first.a, first.b, second.a, second.b);
+      const distance = length(sub(pointA, pointB));
+      const threshold = first.radius + second.radius + 1.5;
+      if (distance <= threshold) {
+        collisions.push({
+          id: `${first.id}:${second.id}`,
+          point: mul(add(pointA, pointB), 0.5),
+          distance,
+          segments: [first.id, second.id]
+        });
+      }
+    }
+  }
+  const vectorHead = getRigGeometry(vectorPose, "vector").head;
+  const razeHead = getRigGeometry(razePose, "raze").head;
+  const headDistance = length(sub(vectorHead, razeHead));
+  if (headDistance <= 44) {
+    collisions.push({ id: "head:head", point: mul(add(vectorHead, razeHead), 0.5), distance: headDistance, segments: ["vectorHead", "razeHead"] });
+  }
+  for (const [name, head, segments] of [["vectorHead", vectorHead, razeSegments], ["razeHead", razeHead, vectorSegments]] as const) {
+    for (const segment of segments) {
+      const nearest = closestPointOnSegment(head, segment.a, segment.b);
+      const distance = length(sub(head, nearest));
+      if (distance <= 25 + segment.radius) {
+        collisions.push({ id: `${name}:${segment.id}`, point: mul(add(head, nearest), 0.5), distance, segments: [name, segment.id] });
+      }
+    }
+  }
+  return collisions;
+}
+
+export function nearestRigHandle(geometry: RigGeometry, point: Vec2, maxDistance = 20): { handle: RigHandleId; distance: number } | null {
+  const handles: Array<[RigHandleId, Vec2]> = [
+    ["root", geometry.root], ["head", geometry.head],
+    ["leftElbow", geometry.leftElbow], ["leftHand", geometry.leftHand],
+    ["rightElbow", geometry.rightElbow], ["rightHand", geometry.rightHand],
+    ["leftKnee", geometry.leftKnee], ["leftFoot", geometry.leftFoot],
+    ["rightKnee", geometry.rightKnee], ["rightFoot", geometry.rightFoot]
+  ];
+  let nearest: { handle: RigHandleId; distance: number } | null = null;
+  for (const [handle, location] of handles) {
+    const distance = length(sub(location, point));
+    if (distance <= maxDistance && (!nearest || distance < nearest.distance)) nearest = { handle, distance };
+  }
+  return nearest;
+}
