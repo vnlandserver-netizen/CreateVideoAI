@@ -1,11 +1,11 @@
 # STICKFORGE AI — Agent Handover / Operating Context
 
-> **Mandatory handover:** Before changing code, read this file, `README.md`, `TASK.md`, `CHANGELOG.md`, `docs/ARCHITECTURE.md`, `docs/PROJECT_FILE_FORMAT.md`, `docs/SUPABASE_CLOUD_SYNC.md` and `docs/RELEASE_CHECKLIST.md`. Update all affected docs and tests after implementation.
+> **Mandatory handover:** Before changing code, read this file, `README.md`, `TASK.md`, `CHANGELOG.md`, `docs/ARCHITECTURE.md`, `docs/PROJECT_FILE_FORMAT.md`, `docs/SUPABASE_CLOUD_SYNC.md`, `docs/RELEASE_CHECKLIST.md` and `docs/VERCEL_DEPLOYMENT.md`. Update all affected docs and tests after implementation.
 
 ## 1. Current project state
 
 - **Project:** STICKFORGE AI
-- **Current version:** `1.1.2`
+- **Current version:** `1.1.4`
 - **Status:** Feature-expanded release candidate; owner-side production verification remains.
 - **Previous stable feature milestone:** `1.0.0`
 - **Owner workflow:** Windows local development → GitHub → Vercel.
@@ -14,7 +14,7 @@
 - **Optional persistence provider:** Supabase Cloud Sync.
 - **Product:** Original AI-assisted 2D stick-figure animation studio.
 
-**Verification truth:** 24 deterministic regression suites pass; source syntax scan reports 45 TS/TSX modules (including the GIF worker) plus one declaration file with no syntax diagnostics; `npx tsc -p tsconfig.core-audit.json --pretty false` passes strict isolated core typecheck. npm registry timed out, therefore no real `package-lock.json`, dependency-backed full app typecheck, Next.js production build, browser QA, live Groq, live Supabase or live Vercel deployment has been verified. Never describe these as passed without fresh evidence.
+**Verification truth:** 24 deterministic regression suites pass, including Cloud Sync token-rotation and stale-session cleanup regressions; source syntax scan reports 45 TS/TSX modules (including the GIF worker) plus one declaration file with no syntax diagnostics; `tsc -p tsconfig.core-audit.json --pretty false` passes strict isolated core typecheck; Node 22 runtime check passes. npm registry DNS returned `EAI_AGAIN`, therefore no real `package-lock.json`, dependency-backed full app typecheck, Next.js production build, browser QA, live Groq, live Supabase or live Vercel deployment has been verified. Never describe these as passed without fresh evidence.
 
 ## 2. Original idea and product intent
 
@@ -133,16 +133,18 @@ Before each change:
 
 Never mark a command as passed unless it was actually executed and succeeded. Distinguish source tests from live API/browser/hosting verification.
 
-## 10. Current v1.1.2 verification
+## 10. Current v1.1.4 verification
 
 - 24/24 regression suites pass.
+- Deployment config test passes; `node scripts/check-build-runtime.cjs` observed Node `v22.16.0` and accepted expected `22.x`.
 - Source syntax scan: 45 TS/TSX modules (including the GIF worker) + one declaration file, zero syntax diagnostics.
 - Strict isolated core typecheck passes.
+- Cloud Sync applies refresh-token rotation cookies even if later validation or upstream work fails; confirmed 400/401 authentication failures clear stale cookies. Temporary 429/5xx provider failures and configuration/service outages retain the existing cookies so the user can retry.
 - GIF regression locks the LZW boundary output; a deterministic 64×64 fixture was independently decoded with Pillow and all 4,096 palette indices matched; a 128×128 full-dictionary-reset fixture also matched all 16,384 indices.
-- npm registry timed out; no real package lock or node_modules; full app typecheck/build not verified.
+- npm registry DNS returned `EAI_AGAIN`; no genuine package lock or node_modules. `npm run build` ran the Node prebuild guard successfully and then stopped at `next: not found`; full app typecheck/build not verified.
 - No live Groq, Supabase, Chrome/Edge export or Vercel deployment has been run in this environment.
 
-## 11. Next work after v1.1.2
+## 11. Next work after v1.1.4
 
 P1:
 - Polygon/capsule hitbox and per-limb hurtbox editor.
@@ -155,3 +157,12 @@ P2:
 - WebCodecs muxing for consistent MP4.
 - Full character drawing/mesh rig and editable particle/sprite authoring.
 - Cloud media asset storage, quotas and multi-user collaboration after privacy/cost design.
+
+
+## 12. Vercel deployment baseline (v1.1.3)
+
+- Node.js is pinned to `22.x` in `package.json`, `.nvmrc` and CI; npm `prebuild` logs the actual runtime and rejects non-22 majors. Do not relax this to `>=20` without validating Vercel Node 26.
+- `vercel.json` explicitly selects the Next.js framework, npm install command and package build script. Root Directory in Vercel must be `.`.
+- `npm run dev` and `npm run build` use the documented Next.js `--webpack` option so the GIF module worker bundling path is deterministic.
+- The repository archive still has no `package-lock.json` because npm registry DNS was unavailable. Generate it with `npm install` on a network-enabled machine and commit it; never fabricate it.
+- A green source-test suite is not evidence of a Vercel build. Obtain the actual first Build Log error or Runtime Log for any remaining deployment failure.

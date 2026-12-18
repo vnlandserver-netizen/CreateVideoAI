@@ -1274,7 +1274,7 @@ export function Studio() {
       speed,
       characterProportions
     };
-    const serialized = serializeProjectFile(snapshot, "1.1.2");
+    const serialized = serializeProjectFile(snapshot, "1.1.4");
     if (!serialized) {
       setError("Không thể xuất project: dữ liệu không hợp lệ hoặc vượt giới hạn 5 MiB.");
       return;
@@ -1321,7 +1321,7 @@ export function Studio() {
       selectOnlyRigKeyframe(null);
       setStorageWriteBlocked(false);
       setNotice(result.legacy
-        ? "Đã import legacy project v0.x và chuyển đổi sang dữ liệu tương thích v1.1.2."
+        ? "Đã import legacy project v0.x và chuyển đổi sang dữ liệu tương thích v1.1.4."
         : "Đã import project STICKFORGE thành công.");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Không thể import project file.");
@@ -1430,7 +1430,7 @@ export function Studio() {
           <p>{!securityConfigured ? "Set STICKFORGE_ACCESS_CODE (16+ characters) before public deployment." : groqConfigured ? "Server API key detected. Ready to direct." : "Add GROQ_API_KEY to enable AI generation."}</p>
           <a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Manage Groq API key <ChevronRight size={13} /></a>
         </div>
-        <div className="sidebar-footer"><span>STICKFORGE v1.1.2</span><span>STUDIO RELEASE</span></div>
+        <div className="sidebar-footer"><span>STICKFORGE v1.1.4</span><span>STUDIO RELEASE</span></div>
       </aside>
 
       <main className="main-workspace">

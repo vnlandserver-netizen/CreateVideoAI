@@ -1,11 +1,13 @@
-# v1.1.2 Release Checklist
+# v1.1.4 Release Checklist
 
 ## Dependency and local build
-- [ ] Run `npm install` on a machine with npm registry access.
+- [ ] Run `npm install --no-audit --no-fund` on a machine with npm registry access.
 - [ ] Commit the generated `package-lock.json`.
+- [ ] Confirm Node.js `22.x` is selected by `package.json` and Vercel Project Settings.
+- [ ] Confirm Vercel Root Directory is `.` and `vercel.json` is included in the repository.
 - [ ] Run `npm test`.
 - [ ] Run full `npm run typecheck` with installed Next/React/Zod types.
-- [ ] Run `npm run build`.
+- [ ] Run `npm run build`; confirm the prebuild line reports actual Node `v22.*` and expected `22.x`.
 - [ ] Confirm GitHub Actions CI is green.
 
 ## Vercel Preview — core AI
@@ -26,6 +28,7 @@
 - [ ] Test create/list/load/update/delete.
 - [ ] Use two users to confirm RLS prevents cross-user access.
 - [ ] Confirm no service-role key is configured or exposed.
+- [ ] Exercise a near-expiry session and verify rotated HttpOnly cookies are saved even when a later project operation fails; verify a 401 clears stale cookies.
 
 ## Browser QA (current Chrome and Edge)
 - [ ] Open demo project; scrub, play, pause and select scenes.

@@ -12,6 +12,10 @@ export interface SupabaseSession {
   email: string;
 }
 
+export type CloudSessionResolution =
+  | { ok: true; session: SupabaseSession; refreshed: boolean }
+  | { ok: false; status: number; error: string };
+
 const ACCESS_COOKIE = "sf_cloud_access";
 const REFRESH_COOKIE = "sf_cloud_refresh";
 const EXPIRY_COOKIE = "sf_cloud_expiry";
@@ -64,6 +68,19 @@ export function setCloudSessionCookies(response: NextResponse, session: Supabase
   response.cookies.set(EXPIRY_COOKIE, String(session.expiresAt), { ...common, maxAge: Math.max(60, Math.min(3600, Math.floor((session.expiresAt - Date.now()) / 1000))) });
 }
 
+/** Persist rotated tokens and clear invalid sessions on every cloud API response path. */
+export function applyCloudSessionCookies(
+  response: NextResponse,
+  resolution: CloudSessionResolution
+): NextResponse {
+  if (response.status === 401 || (!resolution.ok && resolution.status === 401)) {
+    clearCloudSessionCookies(response);
+  } else if (resolution.ok) {
+    if (resolution.refreshed) setCloudSessionCookies(response, resolution.session);
+  }
+  return response;
+}
+
 export function clearCloudSessionCookies(response: NextResponse): void {
   const common = { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "strict", path: "/", maxAge: 0 };
   response.cookies.set(ACCESS_COOKIE, "", common);
@@ -71,7 +88,7 @@ export function clearCloudSessionCookies(response: NextResponse): void {
   response.cookies.set(EXPIRY_COOKIE, "", common);
 }
 
-export async function resolveCloudSession(request: Request): Promise<{ ok: true; session: SupabaseSession; refreshed: boolean } | { ok: false; status: number; error: string }> {
+export async function resolveCloudSession(request: Request): Promise<CloudSessionResolution> {
   const config = getSupabaseServerConfig();
   if (!config) return { ok: false, status: 503, error: "Cloud Sync is not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY." };
   const existing = readCloudSessionCookies(request);
@@ -84,7 +101,17 @@ export async function resolveCloudSession(request: Request): Promise<{ ok: true;
       method: "POST", headers: { apikey: config.anonKey, "Content-Type": "application/json" },
       body: JSON.stringify({ refresh_token: existing.refreshToken }), cache: "no-store", signal: AbortSignal.timeout(10_000)
     });
-    if (!response.ok) return { ok: false, status: 401, error: "Cloud session expired. Sign in again." };
+    if (!response.ok) {
+      // Supabase Auth reports an invalid/expired refresh token as 400/401.
+      // Rate limiting and upstream 5xx are transient and must not destroy a valid local session.
+      if (response.status === 400 || response.status === 401) {
+        return { ok: false, status: 401, error: "Cloud session expired. Sign in again." };
+      }
+      if (response.status === 429 || response.status >= 500) {
+        return { ok: false, status: 503, error: "Cloud authentication service is temporarily unavailable. Try again." };
+      }
+      return { ok: false, status: 502, error: "Cloud authentication could not be completed." };
+    }
     const data = await response.json() as { access_token?: unknown; refresh_token?: unknown; expires_in?: unknown; user?: { email?: unknown } };
     if (typeof data.access_token !== "string" || typeof data.refresh_token !== "string") return { ok: false, status: 401, error: "Cloud session could not be refreshed." };
     return { ok: true, refreshed: true, session: {

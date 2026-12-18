@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.1.4 — Cloud session rotation hotfix
+
+- Persist refreshed Supabase access, refresh and expiry cookies on every Cloud Sync project response path, including validation errors and upstream failures. A refresh token is rotated by Supabase; dropping the replacement after a downstream error could otherwise leave the browser holding an invalid token.
+- Clear all HttpOnly Cloud Sync session cookies when session resolution or a downstream Supabase API returns 401, preventing stale cookies from making `/api/cloud/status` report a signed-in state indefinitely. Treat Supabase refresh 429/5xx responses as temporary failures and retain cookies so the user can retry.
+- Mark Cloud project API success and error responses as `Cache-Control: no-store`.
+- Add regression coverage for refreshed-cookie persistence, expired-session cleanup, and 400/401 versus 429/5xx refresh-failure classification.
+- Keep `.stickforge` schema version 1 backward-compatible; exported files now identify app version `1.1.4`.
+- Verification: 24 deterministic suites, source syntax scan and isolated strict core typecheck pass. Full npm install, dependency-backed app typecheck/build and live Vercel/Supabase checks remain blocked or owner-side gates; no live deployment is claimed.
+
+## 1.1.3 — Vercel deployment compatibility
+
+- Pin Node.js to `22.x` in `package.json`, matching `.nvmrc` and GitHub Actions; this prevents Vercel from selecting Node.js 26 for a project that was being validated on Node.js 22.
+- Use the documented Next.js Webpack CLI flag for development and production builds so the module GIF worker is compiled through the same, explicitly selected bundler.
+- Add `vercel.json` to explicitly identify the Next.js framework and the npm install / build commands.
+- Add a Vercel deployment guide, smoke-test steps and configuration regression coverage.
+- Add a `prebuild` guard that prints the actual Node version and stops with an actionable error unless the build runs on Node 22.x.
+- This patch does not claim a live Vercel deployment or dependency-backed build; the exact Vercel failure log is still needed to identify any remaining project-specific error.
+
 All notable changes to STICKFORGE AI are documented here.
 
 ## 1.1.2 — Full-source audit fixes

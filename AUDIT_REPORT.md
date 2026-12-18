@@ -1,7 +1,7 @@
-# STICKFORGE AI v1.1.2 — Full Source Audit Report
+# STICKFORGE AI v1.1.4 — Full Source Audit & Follow-up Report
 
 **Audit date:** 2026-12-18  
-**Audited source:** v1.1.0 expanded source, corrected through v1.1.1 and v1.1.2  
+**Audited source:** v1.1.0 expanded source, corrected through v1.1.3 and follow-up hotfixed to v1.1.4  
 **Scope:** complete tracked source tree; TypeScript/TSX syntax; isolated core strict typing; AI/API contracts; rig, IK, keyframe and beat compilation; scene QA; GIF LZW encoder; sprite-sheet slicing; project import/export; audio scheduling; Cloud Sync request contracts; deployment configuration; secrets and archive contents.
 
 ## Executive result
@@ -59,10 +59,12 @@ This report does **not** claim a successful full Next.js production build or liv
 | `npm test` | PASS — 24/24 deterministic regression suites |
 | Source syntax scan | PASS — 45 TypeScript/TSX modules + 1 declaration file |
 | `tsc -p tsconfig.core-audit.json --pretty false` | PASS — strict isolated core check, including GIF worker and sprite geometry helper |
+| `node scripts/check-build-runtime.cjs` | PASS — Node.js `v22.16.0`, expected `22.x` |
+| Deployment config regression | PASS — Node 22, Webpack commands, `vercel.json`, Vercel maxDuration, app version and export contract |
 | GIF LZW boundary fixture | PASS — independently decoded with Pillow; exact pixel-index match |
 | GIF dictionary-reset fixture | PASS — independently decoded with Pillow; exact pixel-index match |
 | Sprite-sheet pixel coverage | PASS — every pixel covered exactly once in non-divisible grid fixture |
-| ZIP integrity | PASS — 93 entries verified with Python `ZipFile.testzip()` and `unzip -t`; no `.env.local`, `node_modules`, `.next` or generated cache included |
+| ZIP integrity | PASS — 96 archive entries verified with Python `ZipFile.testzip()`; no `.env.local`, `node_modules`, `.next` or generated cache included |
 
 ## Checks blocked by environment
 
@@ -97,3 +99,82 @@ This report does **not** claim a successful full Next.js production build or liv
 6. Test Chrome and Edge: sprite sheet import/slice/export with non-divisible image sizes, scene editing, `.stickforge` import/export, WebM/conditional MP4, GIF decode, audio sync and full-film duration.
 7. If Cloud Sync is enabled, validate Supabase sign-in and RLS isolation with two separate users.
 8. Promote to Production only after all applicable checks pass.
+
+
+## v1.1.3 deployment compatibility patch
+
+- `package.json` pins Node.js to `22.x`, matching `.nvmrc` and GitHub Actions. Vercel announced Node.js 26 as the default for new projects; broad ranges such as `>=20` allow Node 26 and can create a local/production runtime mismatch.
+- `dev` and `build` scripts use Next.js `--webpack` explicitly so the module GIF worker follows one deterministic bundling path.
+- An npm `prebuild` lifecycle check prints `process.versions.node` in the build log and fails with an actionable Vercel setting message if the major is not 22.
+- `vercel.json` explicitly sets the Next.js framework, npm install command and package build command.
+- Added `docs/VERCEL_DEPLOYMENT.md` and deployment-config regression checks.
+- npm registry DNS is unavailable in the authoring environment; no `package-lock.json`, dependency-backed full app typecheck, Next.js production build or live Vercel deployment is claimed. The exact deployment error still requires the user's Vercel Build or Runtime Logs.
+
+
+## v1.1.3 Vercel deployment review — 2026-12-18
+
+### Deployment compatibility findings
+
+1. **Node.js runtime drift:** the previous package range `>=20.9.0` permitted Vercel to select Node.js 26, while `.nvmrc` and GitHub Actions used Node.js 22. Vercel's 2026-10-29 announcement says Node.js 26 is the default for new projects and ranges such as `>=20` allow it. This is a credible local/CI/production mismatch. The package now pins `engines.node` to `22.x`, matching `.nvmrc` and CI. A `prebuild` script prints the detected Node version and fails early unless it is major 22.
+2. **Bundler selection:** Next.js 16 defaults to Turbopack and supports the documented `--webpack` CLI flag. The project uses a module GIF worker built with `new Worker(new URL(..., import.meta.url))`; `dev` and `build` now explicitly select Webpack so local and production compilation use the same bundler path. This is a compatibility measure, not proof that Turbopack caused the user's original failure.
+3. **Vercel project configuration:** added `vercel.json` with `framework: nextjs`, explicit npm install and the package build command. The output directory is intentionally not overridden; Vercel/Next.js must manage `.next`. Added `docs/VERCEL_DEPLOYMENT.md` for Root Directory, environment variables and diagnostics.
+4. **Package manager selection:** added a top-level Vercel install command using npm, so Vercel does not have to infer the manager from a missing lockfile. No genuine `package-lock.json` could be generated because DNS lookup for `registry.npmjs.org` failed with `EAI_AGAIN`; no lockfile was fabricated. The owner should generate and commit a real lockfile from a network-enabled machine.
+
+### Commands run for v1.1.3
+
+- `node -v`: `v22.16.0`.
+- `npm -v`: `10.9.2`.
+- `npm test`: PASS, all 24 deterministic regression suites.
+- Source syntax scan: PASS, 45 TypeScript/TSX modules and one declaration file.
+- `tsc -p tsconfig.core-audit.json --pretty false`: PASS, strict isolated core typecheck.
+- `npm install --no-audit --no-fund --fetch-retries=0 --fetch-timeout=15000`: BLOCKED, DNS `EAI_AGAIN` resolving `registry.npmjs.org`.
+- `npm run build`: BLOCKED, the `prebuild` step succeeds on Node 22.16.0, then `next: not found` because dependencies could not be installed.
+- `tsc --noEmit`: BLOCKED by missing installed `next`, `react`, `zod`, `lucide-react` and `@types/node`; the resulting JSX/implicit-any diagnostics are cascades from missing type packages and are not treated as verified source defects.
+- Live Vercel deployment: NOT RUN; no access to the user's Vercel project and no deployment log was supplied.
+
+### What remains necessary to identify the exact Vercel failure
+
+The source-side compatibility changes reduce known environment drift, but the precise failure cannot be identified from source alone. The most concrete mismatch found was the old `>=20.9.0` engine range: it allowed Vercel Node 26 while CI/local used Node 22. This patch fixes that mismatch and adds an explicit runtime guard. If Vercel still fails, capture the first actual error block in **Deployments → failed deployment → Build Logs**, including 30–50 lines before it. For a successful build followed by an HTTP 500, capture the relevant Runtime Logs instead. Do not send API keys, access codes or session tokens.
+
+
+### Vercel configuration and CLI references checked
+
+- Vercel Node.js 26 default announcement: https://vercel.com/changelog/node-js-26-lts-is-now-generally-available-on-vercel
+- Vercel package manager/install detection: https://vercel.com/docs/package-managers
+- Vercel build/framework/install configuration: https://vercel.com/docs/builds/configure-a-build
+- Next.js CLI `--webpack` support: https://nextjs.org/docs/app/api-reference/cli/next
+
+
+## v1.1.4 follow-up audit — Cloud session lifecycle
+
+**Audit date:** 2026-12-19  
+**Source:** `STICKFORGE_AI_v1.1.3_VERCEL_FIX.zip`, patched to v1.1.4.
+
+### Issue fixed
+
+Supabase refresh-token rotation was only written back to response cookies on successful Cloud project operations. If Supabase successfully rotated a refresh token but the subsequent project read/save/delete failed or the request payload failed validation, the replacement refresh token was discarded. The browser retained the old token, which Supabase may already have invalidated. A later Cloud Sync request could then fail authentication despite an otherwise recoverable session.
+
+### Fix
+
+- Added `applyCloudSessionCookies` as the shared response finalizer for Cloud project routes.
+- Persist the access token, rotated refresh token and expiry on every response path after successful refresh, including downstream validation failures, Supabase errors and network exceptions.
+- Clear all three HttpOnly session cookies when session resolution or the downstream Supabase API returns 401. Supabase refresh 400/401 responses are treated as expired credentials; 429/5xx provider responses remain temporary 503 failures and retain cookies for retry. Network exceptions also retain cookies.
+- Apply `Cache-Control: no-store` to Cloud project success and error responses, including early CSRF and invalid-ID responses.
+- Kept `.stickforge` schema version 1 unchanged; only the app-version marker advances to 1.1.4.
+
+### v1.1.4 verification
+
+- `npm test`: PASS — 24/24 regression suites, including refresh-cookie persistence, stale-session cleanup and provider status classification (400/401 versus 429/5xx).
+- Source syntax scan: PASS — 45 TS/TSX modules plus one declaration file.
+- `tsc -p tsconfig.core-audit.json --pretty false`: PASS — strict isolated core check.
+- `node scripts/check-build-runtime.cjs`: PASS — Node.js `v22.16.0`, expected `22.x`.
+- Local import graph: PASS — 46 TS/TSX/JS modules scanned; all relative and `@/` imports resolve to local source files.
+- JSON configuration parse: PASS — `package.json`, `vercel.json`, `tsconfig.json` and `tsconfig.core-audit.json`.
+- ZIP integrity: inherited source archive was valid before patching; final release archive verified after packaging.
+- `npm install --ignore-scripts --no-audit --no-fund --fetch-retries=0 --fetch-timeout=20000`: BLOCKED — DNS `EAI_AGAIN` resolving `registry.npmjs.org`.
+- Full `npm run typecheck` / `npm run build`: NOT VERIFIED because dependencies could not be downloaded.
+- Live Supabase refresh-token rotation and Vercel deployment: NOT RUN; requires owner credentials/project and deployment access.
+
+### Remaining deployment gate
+
+The v1.1.3 Vercel compatibility settings remain in place: Node.js `22.x`, explicit Next.js Webpack build, and a root-level `vercel.json`. Source inspection cannot identify a project-dashboard Root Directory override, environment-variable scope error or runtime failure. A fresh Preview build and the first actual error block from Vercel Build/Runtime Logs are still required to determine whether the user's deployment issue is resolved.

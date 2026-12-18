@@ -34,7 +34,7 @@ Row Level Security is enabled. SELECT/INSERT/UPDATE/DELETE policies scope rows t
 
 ## 4. Session security
 
-The auth proxy stores access and refresh tokens in `HttpOnly`, `SameSite=Strict` cookies; cookies are `Secure` in production. POST routes enforce same-origin checks. Access tokens are refreshed near expiration. The Cloud Sync API bounds request sizes and validates `.stickforge` project payloads before persistence.
+The auth proxy stores access and refresh tokens in `HttpOnly`, `SameSite=Strict` cookies; cookies are `Secure` in production. POST routes enforce same-origin checks. Access tokens are refreshed near expiration. Rotated tokens are persisted even when a later project operation fails. Confirmed 400/401 authentication failures clear stale cookies; temporary 429/5xx provider errors retain cookies for retry. The Cloud Sync API bounds request sizes and validates `.stickforge` project payloads before persistence.
 
 ## 5. User flow
 
@@ -51,5 +51,5 @@ Cloud list results contain metadata; the selected project payload is fetched sep
 - Never expose the Supabase service-role key in this application.
 - Keep RLS enabled even though API calls pass through the server.
 - Test with two separate users and verify that each can only list/load/update/delete their own records.
-- The repository includes deterministic config, cookie, same-origin and SQL policy contract tests. Those tests do not replace live Supabase end-to-end testing.
+- The repository includes deterministic config, cookie rotation, refresh-failure classification, same-origin and SQL policy contract tests. Those tests do not replace live Supabase end-to-end testing.
 - If the project URL or anon key changes, update Vercel environment variables and redeploy.

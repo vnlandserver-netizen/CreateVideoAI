@@ -16,7 +16,13 @@ assert.ok(Number.isInteger(functionMaxSeconds) && functionMaxSeconds >= 1 && fun
 assert.ok(groqTimeoutSeconds < functionMaxSeconds, "Vercel function duration must exceed the upstream Groq timeout to leave response/cleanup headroom.");
 
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
-assert.match(pkg.engines?.node ?? "", />=20\.9\.0/, "Node.js engine requirement must match the Next.js baseline.");
+assert.equal(pkg.engines?.node, "22.x", "Node.js must be pinned to the same major used by .nvmrc and CI.");
+assert.match(pkg.scripts?.dev ?? "", /^next dev --webpack$/, "Development must use the explicitly selected Webpack bundler.");
+assert.match(pkg.scripts?.build ?? "", /^next build --webpack$/, "Production build must use the explicitly selected Webpack bundler.");
+assert.equal(pkg.scripts?.prebuild, "node scripts/check-build-runtime.cjs", "Build must print and enforce the supported Node.js major.");
+const runtimeGuard = fs.readFileSync(path.join(root, "scripts/check-build-runtime.cjs"), "utf8");
+assert.match(runtimeGuard, /expectedMajor = 22/, "The prebuild runtime guard must enforce Node.js 22.");
+assert.match(runtimeGuard, /process\.versions\.node/, "The prebuild runtime guard must print the actual Node.js version.");
 const studio = fs.readFileSync(path.join(root, "components/studio.tsx"), "utf8");
 assert.ok(studio.includes(`STICKFORGE v${pkg.version}`), "The visible studio version must match package.json.");
 assert.match(studio, /recorder!\.onerror = \(\) => reject\(/, "WebM export must reject MediaRecorder errors instead of waiting indefinitely.");
@@ -28,7 +34,7 @@ assert.match(studio, /scheduleCombatAudio\(audioBus, audioEvents, 24, 0\.05\)/, 
 assert.doesNotMatch(studio, /scheduleCombatAudio\(audioBus, frameAudioEvents/, "Absolute SFX events must not be offset twice inside the frame loop.");
 assert.match(studio, /setTimeout\(resolve, 550\)/, "The export must preserve the full synthesized SFX tail after the final video frame.");
 assert.match(pkg.scripts?.test ?? "", /test:generation-contract/, "The test suite must include the AI-to-animation contract regression test.");
-assert.match(pkg.version ?? "", /^1\.1\.2$/, "The package must be versioned as the v1.1.2 audited bug-fix release.");
+assert.match(pkg.version ?? "", /^1\.1\.4$/, "The package must be versioned as the v1.1.4 cloud-session hotfix release.");
 assert.match(pkg.scripts?.test ?? "", /test:project-file/, "The test suite must include portable project-file regression coverage.");
 assert.match(pkg.scripts?.test ?? "", /test:scenes/, "The test suite must include scene-management regression coverage.");
 assert.match(pkg.scripts?.test ?? "", /test:cloud-sync/, "The test suite must include Cloud Sync security/contract coverage.");
@@ -42,5 +48,14 @@ assert.ok(fs.existsSync(path.join(root, ".github/workflows/ci.yml")), "GitHub Ac
 const workflow = fs.readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8");
 assert.match(workflow, /npm ci/, "CI should use npm ci whenever a committed lockfile exists.");
 assert.match(workflow, /npm install/, "CI should remain bootstrappable before the first lockfile is committed.");
+assert.match(workflow, /node-version:\s*22/, "GitHub Actions must use the same Node.js major pinned for Vercel.");
 assert.equal(fs.readFileSync(path.join(root, ".nvmrc"), "utf8").trim(), "22", "The recommended Node.js major must be documented in .nvmrc.");
-console.log(`Deployment config passed: Groq timeout ${groqTimeoutSeconds}s < Vercel maxDuration ${functionMaxSeconds}s; UI version, full-film export and frame-synced audio are aligned.`);
+const vercelConfigPath = path.join(root, "vercel.json");
+assert.ok(fs.existsSync(vercelConfigPath), "A Vercel project config must be committed at the app root.");
+const vercelConfig = JSON.parse(fs.readFileSync(vercelConfigPath, "utf8"));
+assert.equal(vercelConfig.framework, "nextjs", "Vercel framework must be explicitly set to Next.js.");
+assert.equal(vercelConfig.installCommand, "npm install --no-audit --no-fund", "Vercel must explicitly use npm rather than guessing a package manager.");
+assert.equal(vercelConfig.buildCommand, "npm run build", "Vercel must call the tested package build script.");
+assert.equal(Object.hasOwn(vercelConfig, "outputDirectory"), false, "Do not override Next.js framework output with a static output directory.");
+assert.ok(fs.existsSync(path.join(root, "docs/VERCEL_DEPLOYMENT.md")), "Vercel deployment instructions must be included.");
+console.log(`Deployment config passed: Node 22.x, Webpack, explicit Vercel Next.js/npm commands, Groq timeout ${groqTimeoutSeconds}s < maxDuration ${functionMaxSeconds}s, UI version and full-film export are aligned.`);

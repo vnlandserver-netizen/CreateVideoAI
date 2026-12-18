@@ -8,7 +8,7 @@ The visual direction learns from broad 2D action-animation craft: clear silhouet
 
 ## Release
 
-- **Version:** `1.1.2`
+- **Version:** `1.1.4`
 - **Framework:** Next.js 16.5.3 App Router, React 19.2.0, TypeScript.
 - **AI:** Groq Chat Completions, server-side only. Default `openai/gpt-oss-20b`.
 - **Animation:** Canvas 2D skeletal rig, 13-channel pose snapshots, two-bone IK, foot pins, keyframes, Bezier motion, onion skin, smear frames, proportions and walk/run cycles.
@@ -19,7 +19,7 @@ The visual direction learns from broad 2D action-animation craft: clear silhouet
 - **Export:** full-film WebM; MP4 when MediaRecorder supports an MP4 codec; animated GIF preview up to 10 seconds.
 - **Sprite tools:** pixel-exact row/column slicing, preserves non-divisible image edges, maximum 256 cells and 32 megapixels.
 
-> **Verification caveat:** 24 deterministic regression suites, source syntax checks and strict isolated core typecheck pass in the authoring environment. npm registry access timed out, so a real lockfile, dependency-backed full application typecheck/build, browser export QA, live Groq call, live Supabase connection and live Vercel deployment are not claimed. See `AUDIT_REPORT.md` and `docs/RELEASE_CHECKLIST.md`.
+> **Verification caveat:** 24 deterministic regression suites, source syntax checks and strict isolated core typecheck pass in the authoring environment. npm registry access timed out, so a real lockfile, dependency-backed full application typecheck/build, browser export QA, live Groq call, live Supabase connection and live Vercel deployment are not claimed. See `AUDIT_REPORT.md`, `docs/RELEASE_CHECKLIST.md` and `docs/VERCEL_DEPLOYMENT.md`.
 
 ## What the AI actually does
 
@@ -85,7 +85,7 @@ The server validates the response with Zod and normalizes scene/beat duration an
 
 ## Requirements
 
-- Node.js `20.9.0+`; Node.js 22 is recommended (`.nvmrc`).
+- Node.js `22.x` is pinned in `package.json`, `.nvmrc` and GitHub Actions to keep Vercel and local builds aligned.
 - npm 10 or newer.
 - Groq API key for AI generation. Demo storyboard and editing can be used without Groq.
 - Modern desktop Chrome or Edge recommended for rendering.
@@ -153,11 +153,13 @@ More details: `docs/SUPABASE_CLOUD_SYNC.md`.
 
 ## GitHub and Vercel deployment
 
+See [`docs/VERCEL_DEPLOYMENT.md`](docs/VERCEL_DEPLOYMENT.md) for the exact project settings and troubleshooting flow.
+
 1. On a machine with npm registry access, run `npm install`. This repository source archive currently has no generated `package-lock.json` because npm registry DNS was unavailable in the authoring environment.
-2. Commit the generated `package-lock.json`. After that, use `npm ci` in CI and Vercel for reproducible installs.
+2. Commit the generated `package-lock.json`. CI uses `npm ci` when the lockfile exists. Vercel uses the explicit `npm install --no-audit --no-fund` command in `vercel.json`; npm reads the committed `package-lock.json` when present.
 3. Run `npm test`, `npm run typecheck`, `npm run build` locally.
 4. Push to GitHub. `.github/workflows/ci.yml` runs install, tests, whole-app typecheck and production build.
-5. Import the repository in Vercel; use the Next.js framework preset and `npm run build`.
+5. Import the repository in Vercel with Root Directory `.`. `vercel.json` pins the Next.js framework, npm install command and `npm run build`.
 6. Configure `GROQ_API_KEY`, optional `GROQ_MODEL`, and `STICKFORGE_ACCESS_CODE` in Vercel Environment Variables. For Cloud Sync, also configure `SUPABASE_URL` and `SUPABASE_ANON_KEY` and apply the SQL schema.
 7. Redeploy after environment variable changes. Follow `docs/RELEASE_CHECKLIST.md` before promoting to Production.
 
