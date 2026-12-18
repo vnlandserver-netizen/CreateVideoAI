@@ -1,4 +1,4 @@
-# STICKFORGE AI — Architecture v1.1.4
+# STICKFORGE AI — Architecture v1.1.5
 
 ## 1. System boundaries
 

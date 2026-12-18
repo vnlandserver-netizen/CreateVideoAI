@@ -1,7 +1,7 @@
-# STICKFORGE AI v1.1.4 — Full Source Audit & Follow-up Report
+# STICKFORGE AI v1.1.5 — Full Source Audit & Follow-up Report
 
-**Audit date:** 2026-12-18  
-**Audited source:** v1.1.0 expanded source, corrected through v1.1.3 and follow-up hotfixed to v1.1.4  
+**Audit date:** 2026-12-19  
+**Audited source:** v1.1.0 expanded source, corrected through v1.1.3, v1.1.4 and v1.1.5 follow-up hotfixes  
 **Scope:** complete tracked source tree; TypeScript/TSX syntax; isolated core strict typing; AI/API contracts; rig, IK, keyframe and beat compilation; scene QA; GIF LZW encoder; sprite-sheet slicing; project import/export; audio scheduling; Cloud Sync request contracts; deployment configuration; secrets and archive contents.
 
 ## Executive result
@@ -178,3 +178,24 @@ Supabase refresh-token rotation was only written back to response cookies on suc
 ### Remaining deployment gate
 
 The v1.1.3 Vercel compatibility settings remain in place: Node.js `22.x`, explicit Next.js Webpack build, and a root-level `vercel.json`. Source inspection cannot identify a project-dashboard Root Directory override, environment-variable scope error or runtime failure. A fresh Preview build and the first actual error block from Vercel Build/Runtime Logs are still required to determine whether the user's deployment issue is resolved.
+
+
+## v1.1.5 follow-up — Next.js cookie ResponseCookie typing
+
+**Reported failure:** Vercel `npm run build` stopped at TypeScript TS2345 for six `cookies.set()` calls in `lib/supabase-server.ts` (access, refresh and expiry cookies set and cleared). The diagnostics identified `sameSite` as `string`, which is not assignable to Next.js `ResponseCookie.sameSite` (`boolean | "none" | "strict" | "lax" | undefined`).
+
+**Fix:** both shared cookie option objects now use `sameSite: "strict" as const`. No cookie policy or runtime behavior changed. `tsconfig.json` also includes `.next/dev/types/**/*.ts` while keeping `strict: true`.
+
+**Regression coverage:** Cloud Sync tests assert both option objects retain the strict literal type and emitted cookies remain HttpOnly, SameSite Strict and root-path scoped.
+
+**Verification limits:** run the regression suite and isolated core typecheck in this environment. A full `npm run typecheck`, `npm run build` and live Vercel Preview are only reported as passed after execution with dependencies installed; this patch does not imply a successful live deployment.
+
+
+### v1.1.5 verification results — 2026-12-19
+
+- `npm test`: **PASS**, all 24 deterministic regression suites, including new checks for both `sameSite: "strict" as const` cookie option objects and runtime HttpOnly/SameSite/path attributes.
+- `npx --no-install tsc -p tsconfig.core-audit.json --pretty false`: **PASS**.
+- Targeted strict TypeScript compile of `lib/supabase-server.ts` against the `ResponseCookie.sameSite` union shown in the supplied Next.js diagnostic: **PASS**. This isolates and verifies the reported assignability error; it is not a substitute for a full Next.js application typecheck.
+- `node scripts/check-build-runtime.cjs`: **PASS** on Node.js 22.16.0.
+- `tsconfig.json`: retains `strict: true` and adds `.next/dev/types/**/*.ts` alongside `.next/types/**/*.ts`.
+- Full `npm run typecheck` / `npm run build`: **NOT RUN / NOT VERIFIED** in this packaging environment because the archive has no installed `node_modules`; install dependencies and run the owner-side release gate or CI. Live Vercel deployment is not claimed.

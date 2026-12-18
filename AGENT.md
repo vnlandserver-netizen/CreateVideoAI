@@ -5,7 +5,7 @@
 ## 1. Current project state
 
 - **Project:** STICKFORGE AI
-- **Current version:** `1.1.4`
+- **Current version:** `1.1.5`
 - **Status:** Feature-expanded release candidate; owner-side production verification remains.
 - **Previous stable feature milestone:** `1.0.0`
 - **Owner workflow:** Windows local development → GitHub → Vercel.
@@ -133,7 +133,7 @@ Before each change:
 
 Never mark a command as passed unless it was actually executed and succeeded. Distinguish source tests from live API/browser/hosting verification.
 
-## 10. Current v1.1.4 verification
+## 10. v1.1.5 verification status
 
 - 24/24 regression suites pass.
 - Deployment config test passes; `node scripts/check-build-runtime.cjs` observed Node `v22.16.0` and accepted expected `22.x`.
@@ -144,7 +144,7 @@ Never mark a command as passed unless it was actually executed and succeeded. Di
 - npm registry DNS returned `EAI_AGAIN`; no genuine package lock or node_modules. `npm run build` ran the Node prebuild guard successfully and then stopped at `next: not found`; full app typecheck/build not verified.
 - No live Groq, Supabase, Chrome/Edge export or Vercel deployment has been run in this environment.
 
-## 11. Next work after v1.1.4
+## 11. Next work after v1.1.5
 
 P1:
 - Polygon/capsule hitbox and per-limb hurtbox editor.
@@ -166,3 +166,11 @@ P2:
 - `npm run dev` and `npm run build` use the documented Next.js `--webpack` option so the GIF module worker bundling path is deterministic.
 - The repository archive still has no `package-lock.json` because npm registry DNS was unavailable. Generate it with `npm install` on a network-enabled machine and commit it; never fabricate it.
 - A green source-test suite is not evidence of a Vercel build. Obtain the actual first Build Log error or Runtime Log for any remaining deployment failure.
+
+
+## 13. v1.1.5 TypeScript cookie fix
+
+- Next.js `ResponseCookie.sameSite` accepts `boolean | "lax" | "strict" | "none"`; the two shared Supabase cookie option objects must preserve `"strict"` as a literal via `as const`, not widen to `string`.
+- Regression test checks both object definitions and verifies runtime cookies remain HttpOnly, SameSite Strict and root-path scoped.
+- `tsconfig.json` includes `.next/dev/types/**/*.ts` in addition to `.next/types/**/*.ts`; strict compiler settings remain enabled.
+- Source tests/core audit may pass without application dependencies, but full Next/React dependency-backed typecheck and production build require an installed dependency tree.

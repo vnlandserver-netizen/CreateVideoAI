@@ -3,7 +3,7 @@ import { parseSavedProject } from "@/lib/project-storage";
 import { getSupabaseServerConfig, applyCloudSessionCookies, resolveCloudSession } from "@/lib/supabase-server";
 
 export const runtime = "nodejs";
-export const maxDuration = 15;
+export const maxDuration = 30;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {

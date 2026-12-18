@@ -32,7 +32,7 @@ const project = {
   },
   projectName: "VECTOR vs RAZE — Opening", idea: "Original action", durationSeconds: 5, intensity: "extreme", model: "openai/gpt-oss-20b", speed: "fast"
 };
-const serialized = projectFile.serializeProjectFile(project, "1.1.4", "2026-12-18T00:00:00.000Z");
+const serialized = projectFile.serializeProjectFile(project, "1.1.6", "2026-12-18T00:00:00.000Z");
 assert.ok(serialized, "valid project serializes");
 const parsed = projectFile.parseProjectFile(serialized);
 assert.equal(parsed.ok, true);

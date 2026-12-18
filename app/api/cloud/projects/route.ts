@@ -4,7 +4,7 @@ import { getSupabaseServerConfig, isSameOriginRequest, applyCloudSessionCookies,
 import { readBoundedJson } from "@/lib/server-ai";
 
 export const runtime = "nodejs";
-export const maxDuration = 20;
+export const maxDuration = 30;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_CLOUD_BODY_BYTES = 4 * 1024 * 1024;
 

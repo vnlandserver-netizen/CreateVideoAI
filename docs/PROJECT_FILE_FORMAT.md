@@ -8,7 +8,7 @@ The portable project file uses the `.stickforge` extension. It is JSON with a sm
 {
   "format": "stickforge-project",
   "schemaVersion": 1,
-  "appVersion": "1.1.4",
+  "appVersion": "1.1.5",
   "exportedAt": "2026-12-18T00:00:00.000Z",
   "project": {
     "storyboard": {},

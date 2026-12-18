@@ -20,6 +20,17 @@ const ACCESS_COOKIE = "sf_cloud_access";
 const REFRESH_COOKIE = "sf_cloud_refresh";
 const EXPIRY_COOKIE = "sf_cloud_expiry";
 
+function sessionExpiry(expiresIn: unknown): number {
+  const seconds = typeof expiresIn === "number" && Number.isFinite(expiresIn) && expiresIn > 0
+    ? Math.min(Math.floor(expiresIn), 60 * 60 * 24 * 30)
+    : 3600;
+  return Date.now() + seconds * 1000;
+}
+
+function isNonEmptyToken(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 16 * 1024;
+}
+
 export function getSupabaseServerConfig(): SupabaseServerConfig | null {
   const rawUrl = process.env.SUPABASE_URL?.trim();
   const anonKey = process.env.SUPABASE_ANON_KEY?.trim();
@@ -62,7 +73,7 @@ export function isSameOriginRequest(request: Request): boolean {
 
 export function setCloudSessionCookies(response: NextResponse, session: SupabaseSession): void {
   const secure = process.env.NODE_ENV === "production";
-  const common = { httpOnly: true, secure, sameSite: "strict", path: "/" };
+  const common = { httpOnly: true, secure, sameSite: "strict" as const, path: "/" };
   response.cookies.set(ACCESS_COOKIE, session.accessToken, { ...common, maxAge: Math.max(60, Math.min(3600, Math.floor((session.expiresAt - Date.now()) / 1000))) });
   response.cookies.set(REFRESH_COOKIE, session.refreshToken, { ...common, maxAge: 60 * 60 * 24 * 30 });
   response.cookies.set(EXPIRY_COOKIE, String(session.expiresAt), { ...common, maxAge: Math.max(60, Math.min(3600, Math.floor((session.expiresAt - Date.now()) / 1000))) });
@@ -82,7 +93,7 @@ export function applyCloudSessionCookies(
 }
 
 export function clearCloudSessionCookies(response: NextResponse): void {
-  const common = { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "strict", path: "/", maxAge: 0 };
+  const common = { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "strict" as const, path: "/", maxAge: 0 };
   response.cookies.set(ACCESS_COOKIE, "", common);
   response.cookies.set(REFRESH_COOKIE, "", common);
   response.cookies.set(EXPIRY_COOKIE, "", common);
@@ -113,11 +124,15 @@ export async function resolveCloudSession(request: Request): Promise<CloudSessio
       return { ok: false, status: 502, error: "Cloud authentication could not be completed." };
     }
     const data = await response.json() as { access_token?: unknown; refresh_token?: unknown; expires_in?: unknown; user?: { email?: unknown } };
-    if (typeof data.access_token !== "string" || typeof data.refresh_token !== "string") return { ok: false, status: 401, error: "Cloud session could not be refreshed." };
+    if (!isNonEmptyToken(data.access_token) || !isNonEmptyToken(data.refresh_token)) {
+      // A malformed 2xx response is an upstream failure, not proof that the
+      // user's refresh token is invalid. Preserve the existing cookies.
+      return { ok: false, status: 502, error: "Cloud authentication returned an invalid session response. Try again." };
+    }
     return { ok: true, refreshed: true, session: {
       accessToken: data.access_token,
       refreshToken: data.refresh_token,
-      expiresAt: Date.now() + (typeof data.expires_in === "number" ? data.expires_in : 3600) * 1000,
+      expiresAt: sessionExpiry(data.expires_in),
       email: typeof data.user?.email === "string" ? data.user.email : ""
     } };
   } catch {

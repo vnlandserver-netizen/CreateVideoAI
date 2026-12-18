@@ -8,7 +8,7 @@ The visual direction learns from broad 2D action-animation craft: clear silhouet
 
 ## Release
 
-- **Version:** `1.1.4`
+- **Version:** `1.1.5`
 - **Framework:** Next.js 16.5.3 App Router, React 19.2.0, TypeScript.
 - **AI:** Groq Chat Completions, server-side only. Default `openai/gpt-oss-20b`.
 - **Animation:** Canvas 2D skeletal rig, 13-channel pose snapshots, two-bone IK, foot pins, keyframes, Bezier motion, onion skin, smear frames, proportions and walk/run cycles.

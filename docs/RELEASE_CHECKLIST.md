@@ -1,4 +1,4 @@
-# v1.1.4 Release Checklist
+# v1.1.5 Release Checklist
 
 ## Dependency and local build
 - [ ] Run `npm install --no-audit --no-fund` on a machine with npm registry access.

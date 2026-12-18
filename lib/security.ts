@@ -10,7 +10,7 @@ const KNOWN_PLACEHOLDERS = new Set([
 ]);
 
 export function isAccessCodeConfigured(value: string | undefined): value is string {
-  if (typeof value !== "string" || value !== value.trim() || value.length < MIN_ACCESS_CODE_LENGTH) return false;
+  if (typeof value !== "string" || value !== value.trim() || value.length < MIN_ACCESS_CODE_LENGTH || value.length > 512) return false;
   return !PLACEHOLDER_PATTERN.test(value) && !KNOWN_PLACEHOLDERS.has(value.toLowerCase());
 }
 

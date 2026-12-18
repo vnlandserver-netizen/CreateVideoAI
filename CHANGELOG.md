@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.5 — TypeScript cookie option typing hotfix
+
+- Fix the strict TypeScript build errors in `lib/supabase-server.ts`: preserve the `sameSite: "strict"` option as a string literal in both cookie option objects. This matches the `ResponseCookie` union accepted by Next.js and resolves the reported TS2345 errors for the access, refresh and expiry cookie writes/clears.
+- Preserve existing cookie behavior and security attributes: HttpOnly, Secure in production, SameSite Strict, root path and existing max-age rules.
+- Add regression assertions for cookie option type narrowing and runtime security attributes.
+- Add `.next/dev/types/**/*.ts` to `tsconfig.json` as requested by Next.js while retaining strict type checking.
+- Full dependency-backed typecheck/build and live Vercel deployment still require an installed dependency tree and owner-side Preview verification.
+
 ## 1.1.4 — Cloud session rotation hotfix
 
 - Persist refreshed Supabase access, refresh and expiry cookies on every Cloud Sync project response path, including validation errors and upstream failures. A refresh token is rotated by Supabase; dropping the replacement after a downstream error could otherwise leave the browser holding an invalid token.

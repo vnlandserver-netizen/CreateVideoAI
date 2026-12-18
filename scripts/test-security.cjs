@@ -20,6 +20,8 @@ assert.equal(isAccessCodeConfigured("demo_access_code_123456789"), false);
 assert.equal(isAccessCodeConfigured("  0123456789abcdef"), false);
 assert.equal(isAccessCodeConfigured("0123456789abcdef"), true);
 assert.equal(isAccessCodeConfigured("0123456789abcdef0123456789abcdef"), true);
+assert.equal(isAccessCodeConfigured("x".repeat(512)), true, "512-character access codes are supported by the request-header guard");
+assert.equal(isAccessCodeConfigured("x".repeat(513)), false, "unusable oversized access codes must be rejected during configuration validation");
 assert.equal(isGroqApiKeyConfigured(undefined), false);
 assert.equal(isGroqApiKeyConfigured("   "), false);
 assert.equal(isGroqApiKeyConfigured("gsk_replace_this_with_your_key"), false);

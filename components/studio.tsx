@@ -1274,7 +1274,7 @@ export function Studio() {
       speed,
       characterProportions
     };
-    const serialized = serializeProjectFile(snapshot, "1.1.4");
+    const serialized = serializeProjectFile(snapshot, "1.1.6");
     if (!serialized) {
       setError("Không thể xuất project: dữ liệu không hợp lệ hoặc vượt giới hạn 5 MiB.");
       return;
@@ -1321,7 +1321,7 @@ export function Studio() {
       selectOnlyRigKeyframe(null);
       setStorageWriteBlocked(false);
       setNotice(result.legacy
-        ? "Đã import legacy project v0.x và chuyển đổi sang dữ liệu tương thích v1.1.4."
+        ? "Đã import legacy project v0.x và chuyển đổi sang dữ liệu tương thích v1.1.6."
         : "Đã import project STICKFORGE thành công.");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Không thể import project file.");
@@ -1430,7 +1430,7 @@ export function Studio() {
           <p>{!securityConfigured ? "Set STICKFORGE_ACCESS_CODE (16+ characters) before public deployment." : groqConfigured ? "Server API key detected. Ready to direct." : "Add GROQ_API_KEY to enable AI generation."}</p>
           <a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Manage Groq API key <ChevronRight size={13} /></a>
         </div>
-        <div className="sidebar-footer"><span>STICKFORGE v1.1.4</span><span>STUDIO RELEASE</span></div>
+        <div className="sidebar-footer"><span>STICKFORGE v1.1.6</span><span>STUDIO RELEASE</span></div>
       </aside>
 
       <main className="main-workspace">
@@ -1599,7 +1599,7 @@ export function Studio() {
                 <label className="field-label" htmlFor="model-select">GROQ MODEL</label>
                 <div className="select-wrap model-select-wrap"><select id="model-select" className="select-field" value={model} onChange={(event) => setModel(event.target.value)}>{MODELS.map((item) => <option value={item.value} key={item.value}>{item.label}</option>)}</select><ChevronDown size={14} /></div>
                 <div className="model-hint"><ShieldCheck size={13} /> {MODELS.find((item) => item.value === model)?.hint}</div>
-                {accessCodeRequired && <><label className="field-label" htmlFor="access-code">STUDIO ACCESS CODE</label><input id="access-code" className="text-field" type="password" autoComplete="off" value={accessCode} onChange={(event) => setAccessCode(event.target.value)} placeholder="Enter your private access code" /><div className="model-hint">Shared code required by this deployment. It is kept in memory only.</div></>}
+                {accessCodeRequired && <><label className="field-label" htmlFor="access-code">STUDIO ACCESS CODE</label><input id="access-code" className="text-field" type="password" autoComplete="off" maxLength={512} value={accessCode} onChange={(event) => setAccessCode(event.target.value)} placeholder="Enter your private access code" /><div className="model-hint">Shared code required by this deployment. It is kept in memory only.</div></>}
                 {error && <div className="alert error-alert"><CircleHelp size={15} /><span>{error}</span></div>}
                 {notice && <div className="alert success-alert"><Check size={15} /><span>{notice}</span></div>}
                 <button className="generate-button" onClick={generateStoryboard} disabled={generating || !idea.trim()}>

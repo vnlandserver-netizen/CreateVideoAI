@@ -17,7 +17,7 @@ export async function POST(request: Request) {
   if (!auth.ok) return NextResponse.json({ error: auth.error }, { status: auth.status, headers: { "Cache-Control": "no-store" } });
   const scene = parsed.data.scene;
   const index = scene.beats.findIndex((beat) => beat.id === parsed.data.beatId);
-  if (index < 0) return NextResponse.json({ error: "Selected shot was not found in this scene." }, { status: 404 });
+  if (index < 0) return NextResponse.json({ error: "Selected shot was not found in this scene." }, { status: 404, headers: { "Cache-Control": "no-store" } });
   const original = scene.beats[index];
   const previous = scene.beats[index - 1] ?? null;
   const next = scene.beats[index + 1] ?? null;

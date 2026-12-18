@@ -26,7 +26,14 @@ export function CloudSyncPanel({ project, onLoad }: CloudSyncPanelProps) {
   const cloudFetch = useCallback(async (url: string, init?: RequestInit) => {
     const response = await fetch(url, { ...init, headers: { ...(init?.headers ?? {}), ...(init?.body ? { "Content-Type": "application/json" } : {}) }, cache: "no-store" });
     const data = await response.json().catch(() => ({})) as Record<string, unknown>;
-    if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Cloud request failed.");
+    if (!response.ok) {
+      if (response.status === 401) {
+        setSignedIn(false);
+        setProjects([]);
+        setSelectedId(null);
+      }
+      throw new Error(typeof data.error === "string" ? data.error : "Cloud request failed.");
+    }
     return data;
   }, []);
 
@@ -116,8 +123,8 @@ export function CloudSyncPanel({ project, onLoad }: CloudSyncPanelProps) {
       {message ? <div className="alert success-alert">{message}</div> : null}
       {configured && !signedIn ? <div className="cloud-auth-card">
         <div className="field-label">{mode === "sign-in" ? "SIGN IN TO CLOUD" : "CREATE CLOUD ACCOUNT"}</div>
-        <label className="field-group"><span className="field-label">EMAIL</span><input className="text-field" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com"/></label>
-        <label className="field-group"><span className="field-label">PASSWORD</span><input className="text-field" type="password" autoComplete={mode === "sign-in" ? "current-password" : "new-password"} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="At least 8 characters"/></label>
+        <label className="field-group"><span className="field-label">EMAIL</span><input className="text-field" type="email" autoComplete="email" value={email} maxLength={254} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com"/></label>
+        <label className="field-group"><span className="field-label">PASSWORD</span><input className="text-field" type="password" autoComplete={mode === "sign-in" ? "current-password" : "new-password"} value={password} maxLength={128} onChange={(event) => setPassword(event.target.value)} placeholder="At least 8 characters"/></label>
         <button className="rig-action primary" disabled={busy || !email.trim() || password.length < 8} onClick={() => void submitAuth()}>{busy ? <RefreshCw size={13} className="spin"/> : mode === "sign-in" ? <LogIn size={13}/> : <UserPlus size={13}/>} {mode === "sign-in" ? "Sign in" : "Create account"}</button>
         <button className="text-action" onClick={() => setMode((current) => current === "sign-in" ? "sign-up" : "sign-in")}>{mode === "sign-in" ? "Need an account? Sign up" : "Already registered? Sign in"}</button>
       </div> : null}

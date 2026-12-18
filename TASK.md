@@ -1,6 +1,6 @@
 # STICKFORGE AI — TASK REGISTER
 
-**Current version:** `1.1.4`  
+**Current version:** `1.1.5`  
 **Project status:** Feature-complete prototype / owner-side production verification required.  
 **Source:** Groq-powered AI-assisted 2D stickman animation studio.
 
@@ -156,3 +156,12 @@ Groq is the planning brain, not the video renderer. Groq returns structured stor
 - [ ] Run dependency-backed full typecheck and `npm run build`.
 - [ ] Run Vercel Preview and browser E2E.
 - [ ] Diagnose any remaining deployment issue from the actual Vercel Build/Runtime Logs.
+
+
+## 3B. v1.1.5 TypeScript cookie typing hotfix
+
+- [x] Preserve `sameSite: "strict"` as a string literal (`"strict" as const`) in both Supabase cookie option objects so Next.js `ResponseCookie` accepts the `cookies.set()` calls under strict TypeScript checking.
+- [x] Add regression checks for the literal type narrowing and runtime cookie security attributes.
+- [x] Keep the existing HttpOnly, Secure-in-production, SameSite Strict, path and expiry behavior unchanged.
+- [x] Add `.next/dev/types/**/*.ts` to the TypeScript include list while retaining strict compiler settings.
+- [~] Full dependency-backed `npm run typecheck` and `npm run build` must be run on the owner machine / CI with installed dependencies; not claimed as passed in this environment.

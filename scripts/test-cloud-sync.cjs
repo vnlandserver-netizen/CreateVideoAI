@@ -30,6 +30,7 @@ try {
   const refreshedSession = { accessToken: "new-access", refreshToken: "new-refresh", expiresAt: Date.now() + 3_600_000, email: "test@example.com" };
   assert.equal(cloud.applyCloudSessionCookies(response, { ok: true, session: refreshedSession, refreshed: true }), response, "session helper must preserve the response instance");
   assert.deepEqual(cookieWrites.map(([name]) => name).sort(), ["sf_cloud_access", "sf_cloud_expiry", "sf_cloud_refresh"], "rotated access, refresh and expiry cookies must all be persisted");
+  assert.ok(cookieWrites.every(([, , options]) => options.sameSite === "strict" && options.httpOnly === true && options.path === "/"), "session cookies must retain their security attributes");
   cookieWrites.length = 0;
   cloud.applyCloudSessionCookies(response, { ok: true, session: refreshedSession, refreshed: false });
   assert.equal(cookieWrites.length, 0, "unrefreshed sessions must not rewrite cookies");
@@ -48,10 +49,18 @@ try {
   const projectSource = fs.readFileSync(path.join(root, "app/api/cloud/projects/route.ts"), "utf8");
   const itemSource = fs.readFileSync(path.join(root, "app/api/cloud/projects/[id]/route.ts"), "utf8");
   const sql = fs.readFileSync(path.join(root, "supabase/schema.sql"), "utf8");
+  assert.match(source, /sameSite:\s*"strict"\s+as const/g, "cookie sameSite must remain the literal union accepted by Next.js ResponseCookie");
+  assert.equal((source.match(/sameSite:\s*"strict"\s+as const/g) || []).length, 2, "both cookie option objects must preserve the strict literal type");
   assert.match(source, /httpOnly/i);
   assert.match(authSource, /isSameOriginRequest/);
+  assert.match(authSource, /const NO_STORE = \{ "Cache-Control": "no-store" \}/, "Cloud auth responses must disable caching");
+  assert.match(authSource, /headers: NO_STORE/, "Cloud auth success and failure responses must use no-store headers");
+  assert.match(authSource, /!payload\.access_token[\s\S]*!payload\.refresh_token/, "empty session tokens must not be written into HttpOnly cookies");
+  assert.match(authSource, /upstream\.status >= 500[\s\S]*\? 502/, "upstream auth outages must not be reported as invalid user credentials");
   assert.match(projectSource, /parseSavedProject/);
   assert.match(projectSource, /MAX_CLOUD_BODY_BYTES/);
+  assert.match(projectSource, /export const maxDuration = 30;/, "project list/save/delete routes need headroom for refresh plus REST calls");
+  assert.match(itemSource, /export const maxDuration = 30;/, "single-project reads need headroom for refresh plus REST calls");
   assert.match(projectSource, /applyCloudSessionCookies/, "cloud project routes must persist rotated tokens and clear invalid sessions on every response path");
   assert.match(itemSource, /applyCloudSessionCookies/, "cloud item reads must persist rotated tokens and clear invalid sessions on every response path");
   assert.match(projectSource, /Cross-origin cloud requests are not allowed\." \}, \{ status: 403, headers: \{ "Cache-Control": "no-store"/, "project mutation CSRF errors must not be cached");
@@ -61,7 +70,11 @@ try {
   assert.match(deleteHandler, /isSameOriginRequest\(request\)/, "cloud project deletion must enforce the same-origin guard");
   assert.match(itemSource, /resolveCloudSession/);
   assert.match(sql, /enable row level security/i);
+  assert.match(sql, /revoke all on table public\.stickforge_projects from anon/i, "anonymous Data API access must be explicitly revoked");
+  assert.match(sql, /grant select, insert, update, delete on table public\.stickforge_projects to authenticated/i, "authenticated Cloud Sync needs explicit Data API CRUD grants on new Supabase projects");
+  assert.match(sql, /grant usage on schema public to authenticated/i, "authenticated Cloud Sync needs public-schema usage even when schema defaults are tightened");
   assert.equal((sql.match(/auth\.uid\(\) = user_id/g) || []).length, 5, "each CRUD policy must scope rows to the signed-in user");
+  assert.equal((sql.match(/for (?:select|insert|update|delete) to authenticated/gi) || []).length, 4, "all CRUD RLS policies must be scoped to authenticated users");
   console.log("Cloud sync tests passed (HTTPS config, placeholder rejection, same-origin guard, HttpOnly session, token rotation persistence, expired-session cleanup, payload validation and RLS schema).");
 } finally {
   if (config.SUPABASE_URL === undefined) delete process.env.SUPABASE_URL; else process.env.SUPABASE_URL = config.SUPABASE_URL;
@@ -100,7 +113,17 @@ assert.match(cloudReadRoute, /typeof serializedProject !== "string"/, "missing u
       assert.equal(result.ok, false);
       assert.equal(result.status, 401, `Supabase ${status} must invalidate the local session`);
     }
-    console.log("Cloud refresh failure classification passed (400/401 clear session; 429/5xx preserve it for retry).");
+    for (const body of ["not-json", JSON.stringify({ access_token: "", refresh_token: "refresh" }), JSON.stringify({ access_token: "access", refresh_token: "" })]) {
+      global.fetch = async () => new Response(body, { status: 200, headers: { "Content-Type": "application/json" } });
+      const result = await cloud.resolveCloudSession(expiredSessionRequest);
+      assert.equal(result.ok, false, "malformed successful refresh payloads must be rejected");
+      assert.equal(result.status, 502, "malformed 2xx refresh responses must preserve cookies as upstream failures, not clear valid sessions");
+    }
+    global.fetch = async () => new Response(JSON.stringify({ access_token: "new-access", refresh_token: "new-refresh", expires_in: -10 }), { status: 200 });
+    const refreshed = await cloud.resolveCloudSession(expiredSessionRequest);
+    assert.equal(refreshed.ok, true, "valid token pairs must refresh even when the provider expiry field is malformed");
+    assert.ok(refreshed.session.expiresAt > Date.now() + 3_500_000, "invalid expiry values must fall back to a one-hour session instead of immediately expiring");
+    console.log("Cloud refresh failure classification passed (invalid tokens clear; transient/malformed upstream failures preserve sessions; expiry is bounded).");
   } finally {
     global.fetch = previousFetch;
     if (previousUrl === undefined) delete process.env.SUPABASE_URL; else process.env.SUPABASE_URL = previousUrl;
