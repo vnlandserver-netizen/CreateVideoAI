@@ -1,4 +1,5 @@
 import type { AnimationBeat, AnimationScene, Storyboard } from "@/lib/types";
+import { normalizeBeatMetadata } from "@/lib/beat-metadata";
 
 const FPS = 24;
 const MIN_SCENE_FRAMES = 24;
@@ -54,7 +55,7 @@ function normalizeBeat(beat: AnimationBeat, oldDuration: number, newDuration: nu
   const endRatio = oldEnd / Math.max(1, oldDuration);
   const startFrame = clamp(Math.round(startRatio * newDuration), 0, newDuration - 1);
   const endFrame = clamp(Math.round(endRatio * newDuration), startFrame + 1, newDuration);
-  return { ...beat, id, startFrame, endFrame };
+  return normalizeBeatMetadata({ ...beat, id, startFrame, endFrame });
 }
 
 /**
@@ -63,10 +64,14 @@ function normalizeBeat(beat: AnimationBeat, oldDuration: number, newDuration: nu
  * unique IDs and valid non-empty beat intervals for the editor/compiler.
  */
 export function normalizeStoryboardDuration(storyboard: Storyboard, requestedDurationSeconds: number): Storyboard {
-  const durationSeconds = clamp(Math.round(requestedDurationSeconds), 8, 60);
+  if (!Number.isFinite(requestedDurationSeconds) || !Number.isInteger(requestedDurationSeconds)
+    || requestedDurationSeconds < 8 || requestedDurationSeconds > 60) {
+    throw new Error("Requested project duration must be an integer between 8 and 60 seconds.");
+  }
+  const durationSeconds = clamp(requestedDurationSeconds, 8, 60);
   const totalFrames = durationSeconds * FPS;
   const scenes = storyboard.scenes.slice(0, 6);
-  if (scenes.length < 2) throw new Error("A storyboard must contain at least two scenes.");
+  if (scenes.length < 3) throw new Error("A generated storyboard must contain at least three scenes.");
 
   const sceneDurations = allocateSceneDurations(scenes, totalFrames);
   const usedSceneIds = new Set<string>();

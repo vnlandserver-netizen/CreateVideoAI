@@ -9,7 +9,10 @@ function loadTs(relativePath) {
     compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, esModuleInterop: true }
   }).outputText;
   const module = { exports: {} };
-  new Function("require", "module", "exports", compiled)((name) => require(name), module, module.exports);
+  new Function("require", "module", "exports", compiled)((name) => {
+    if (name === "@/lib/beat-metadata") return loadTs("lib/beat-metadata.ts");
+    return require(name);
+  }, module, module.exports);
   return module.exports;
 }
 
@@ -44,6 +47,7 @@ for (const seconds of [8, 12, 20, 30, 45, 60]) {
     assert.ok(scene.beats.length >= 2);
     assert.equal(new Set(scene.beats.map((beat) => beat.id)).size, scene.beats.length);
     assert.ok(scene.beats.every((beat) => beat.startFrame >= 0 && beat.endFrame - beat.startFrame >= 3 && beat.endFrame <= scene.durationFrames), "every normalized beat must retain at least three frames for prep/action/recovery");
+    assert.ok(scene.beats.every((beat) => beat.actionType && beat.targetActor && beat.reaction && beat.trajectory && Array.isArray(beat.vfx) && beat.sound), "normalization must enrich legacy beats with executable choreography metadata");
     for (let index = 1; index < scene.beats.length; index += 1) {
       assert.ok(scene.beats[index].startFrame >= scene.beats[index - 1].endFrame, "beats must not overlap after normalization");
     }
@@ -65,4 +69,8 @@ assert.ok(boundedIds.scenes.every((scene) => scene.id.length <= 96), "deduplicat
 assert.ok(boundedIds.scenes.every((scene) => scene.beats.every((beat) => beat.id.length <= 96)), "deduplicated beat IDs must stay within the 96-character schema bound");
 
 assert.throws(() => normalizeStoryboardDuration({ ...source, scenes: [source.scenes[0]] }, 8));
+assert.throws(() => normalizeStoryboardDuration({ ...source, scenes: source.scenes.slice(0, 2) }, 8), "generated storyboards must contain at least three scenes");
+for (const invalidDuration of [Number.NaN, Number.POSITIVE_INFINITY, 7, 61, 8.5]) {
+  assert.throws(() => normalizeStoryboardDuration(source, invalidDuration), "normalizer must reject invalid requested project durations");
+}
 console.log("Storyboard normalizer tests passed (exact duration, minimum scene/beat length, non-overlapping beats, bounded unique IDs and character canon).");

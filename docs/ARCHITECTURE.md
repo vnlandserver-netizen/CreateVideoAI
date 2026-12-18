@@ -1,168 +1,135 @@
-# STICKFORGE AI — Architecture Notes
+# STICKFORGE AI — Architecture v1.1.2
 
-## Current request/data flow
+## 1. System boundaries
 
 ```text
-Browser Studio
-  ├─ GET /api/health
-  │    └─ Returns status + boolean groqConfigured (never the secret)
-  │
-  └─ POST /api/generate
-       ├─ Require STICKFORGE_ACCESS_CODE in production (timing-safe comparison)
-       ├─ Enforce 16 KiB request-body cap and 45-second provider timeout
-       ├─ Validate request with Zod
-       ├─ Read GROQ_API_KEY on the server
-       ├─ Call Groq Chat Completions
-       ├─ Request strict JSON Schema output for the currently supported GPT-OSS and Qwen models
-       ├─ Parse response JSON
-       ├─ Validate storyboard with Zod
-       ├─ Normalize total project duration and scene frame allocation
-       ├─ Shift overlapping beat intervals into a non-overlapping schedule
-       └─ Return typed storyboard JSON
+Browser / Next.js client
+  ├─ React Studio and editors
+  ├─ localStorage autosave + .stickforge file import/export
+  ├─ Groq requests via same-origin API routes
+  ├─ skeletal rig / IK / combat / scene QA
+  ├─ Canvas 2D preview, onion skin, smear and VFX
+  ├─ Web Audio procedural SFX + session-imported music/dialogue
+  ├─ GIF Web Worker
+  └─ MediaRecorder WebM / conditional MP4 export
 
-Browser Studio
-  ├─ Hydrates and validates localStorage before enabling autosave
-  ├─ Stores storyboard/project name/idea and editor preferences in localStorage
-  ├─ Displays scene and beat timeline
-  ├─ Rig engine compiles story beats to character-specific keyframes
-  ├─ Canvas 2D renderer evaluates interpolated skeletal poses each frame
-  ├─ Rig editor stores per-joint pose changes in scene data
-  └─ Offscreen Canvas renders every active-scene frame at 24 FPS; MediaRecorder writes WebM
+Vercel / Next.js Node routes
+  ├─ /api/health
+  ├─ /api/generate
+  ├─ /api/review-scene
+  ├─ /api/regenerate-scene
+  ├─ /api/regenerate-beat
+  └─ /api/cloud/* (optional Supabase auth/project proxy)
+
+External services (optional)
+  ├─ Groq Chat Completions: AI planning/review only
+  └─ Supabase Auth + PostgREST + RLS: optional project metadata/payload sync
 ```
 
-## Current storyboard data model
+The browser owns animation frame rendering and full-film export. Vercel hosts the app and bounded API proxy calls; no full film render runs inside Vercel Functions.
 
-```ts
-interface Storyboard {
-  title: string;
-  logline: string;
-  durationSeconds: number;
-  characters: ("vector" | "raze")[];
-  scenes: AnimationScene[];
-}
+## 2. AI generation, review and regeneration
 
-interface AnimationScene {
-  id: string;
-  title: string;
-  durationFrames: number;
-  summary: string;
-  beats: AnimationBeat[];
-  rigKeyframes?: RigKeyframe[]; // optional for v0.1 migration
-}
+### Initial generation
 
-interface AnimationBeat {
-  id: string;
-  startFrame: number;
-  endFrame: number;
-  actor: "vector" | "raze" | "both";
-  action: string;
-  move: string;
-  target: string;
-  effect: string;
-  impact: number; // integer 1–5
-}
+`POST /api/generate` validates JSON content type, request size and the shared access code, validates the request/model, calls Groq with strict Structured Outputs, validates the model result with Zod, normalizes scene/beat timing and returns an editable storyboard.
+
+One generation completion uses a multi-role prompt. It is not a collection of independent autonomous agents. The output contains an actor and opposing target, action/movement/reaction/contact/impact, supported VFX/SFX enums, and 13-channel numeric poses for both fighters.
+
+### Review
+
+`POST /api/review-scene` runs three concurrent Groq calls:
+1. Staging and continuity.
+2. Combat choreography.
+3. Timing and pose readability.
+
+Each result is Zod-validated. Partial pass success is retained; issues are merged by beat/category/problem, with the highest severity preserved. The response includes completed pass count and reviewer IDs.
+
+`lib/scene-quality.ts` runs deterministic checks over storyboard data (timing, action/reaction, contact, continuity, variety, VFX/audio metadata). It does not inspect rendered pixels or audio waveform and must not be described as computer-vision review.
+
+### Shot regeneration
+
+`POST /api/regenerate-beat` receives full scene context, selected beat, adjacent beats and an instruction. It validates the returned beat, requires an opposing target for attack/clash, then preserves selected beat ID and exact start/end frame window. Scene regeneration remains available separately.
+
+## 3. Animation pipeline
+
+```text
+Groq storyboard JSON
+  → Zod validation + timeline normalization
+  → actorPose / targetPose compiler (legacy heuristic fallback)
+  → per-character RigKeyframe[]
+  → frame evaluation + easing
+  → rig geometry / two-bone IK / foot pins / proportions
+  → combat hit/hurt diagnostic geometry and contact estimation
+  → Canvas character render + onion skin + smear + procedural VFX
+  → browser preview or full-film export canvas
 ```
 
-The beat schema remains the AI planning layer. The v0.2+ client-side compiler transforms these beats into explicit keyframes. The compiler is rule-based and should be treated as an editable starting point, not a collision-aware animation solver.
+Rig data includes root X/Y, root/head/torso rotation and bilateral upper arm, forearm, thigh and shin angles. Keyframes add ID, actor, frame, easing, label and optional foot anchors. The current rig is a line-segment 2D skeleton.
 
-## Implemented rig model (v0.4.3)
+Animation utilities include Bezier trajectory presets, walk/run keyframe cycles, pose/combo presets, onion skin and smear overlays. These are deterministic 2D tools, not neural motion synthesis.
 
-`AnimationScene.rigKeyframes` is optional for v0.1 compatibility and populated when a scene is compiled or edited. Each keyframe contains:
+## 4. Combat system
 
-```ts
-interface RigKeyframe {
-  id: string;
-  frame: number;
-  actor: "vector" | "raze";
-  label: string;
-  easing: "linear" | "ease-in" | "ease-out" | "ease-in-out";
-  footLocks?: { leftFoot?: { x: number; y: number } | null; rightFoot?: { x: number; y: number } | null };
-  pose: {
-    rootX: number; rootY: number;
-    rootRotation: number; headRotation: number; torsoRotation: number;
-    leftUpperArm: number; leftForearm: number;
-    rightUpperArm: number; rightForearm: number;
-    leftThigh: number; leftShin: number;
-    rightThigh: number; rightShin: number;
-  };
-}
-```
+Beat metadata separates action type, actor, target actor, reaction, trajectory, contact ratio, impact, VFX and sound. Successful attacks produce target reaction poses unless marked as misses. Procedural fallback reactions prevent neutral target poses from leaving the defender static.
 
-Coordinate rules:
-- Canvas stage is 960×540 at 24 FPS.
-- Angles are degrees, measured for limb segments relative to the local downward axis.
-- `rootX` and `rootY` are canvas pixels; `rootY` is the ground baseline anchor. Root rotation affects the full skeleton; torso rotation pivots the upper body around the hip; head rotation pivots around the neck.
-- VECTOR faces right; RAZE faces left. Local pose values are mirrored by the renderer.
-- The evaluator sorts keys by frame, linearly interpolates root coordinates and uses shortest-path angle interpolation for rotations/joints after applying destination-key easing. Optional foot anchors are evaluated in world space and the two-bone leg solver reapplies the planted constraints to the interpolated pose.
-- Each character must keep at least one keyframe. The UI prevents deleting the final key for that actor and prevents duplicate frame assignments when retiming a selected key.
+Hitbox/hurtbox UI currently uses editable circular diagnostic volumes and an overlay. Rig geometry estimates contact points and knockback poses. There is no complete rigid-body solver, polygon/capsule editing, world collision solver or full-body dynamics.
 
-`compileBeatsToKeyframes()` builds prep/action/impact/recovery keys based on action keywords (dash, dodge, block, recoil, kick, jump, clash and default strike). This is a deterministic heuristic, not a physical solver. `evaluateRigPose()` is the single runtime pose evaluator used by the preview.
+VFX cues are rendered as Canvas primitives: speed trail, afterimage, impact burst, block sparks, shockwave, dust, energy aura and slash trail. Each supported cue is covered by a Canvas-mock regression test.
 
-## v0.3 geometry, IK and editor behavior
+## 5. Audio system
 
-`lib/rig-geometry.ts` is the shared geometry source for drawing, direct manipulation and collision diagnostics. It exposes world-space joint positions, analytic 2-bone arm/leg solvers, end-effector movement and approximate inter-character segment collision pairs.
+`lib/audio-cues.ts` turns scene-local SFX cues into absolute film-frame events. `lib/audio-engine.ts` synthesizes procedural SFX with Web Audio. The complete SFX event list is scheduled once against the full-film audio clock (not re-scheduled in every frame iteration).
 
-- Direct canvas handles: root, head, left/right elbow, hand, knee and foot. Direct editing is enabled only while paused in the Rig panel.
-- IK: moving a hand or foot solves the corresponding upper/lower segment angles. Elbow/knee handles edit the proximal segment directly.
-- Foot planting: each rig keyframe can optionally store `leftFoot` and/or `rightFoot` world-space anchors. The evaluator applies those anchors after pose interpolation. Root drag is clamped to the reachable workspace while contacts are pinned.
-- Collision overlay: tests segment-to-segment distance and head-to-opponent-limb proximity. It is an inspection aid, not collision response, attack validation or physics.
-- Undo/redo: up to 100 storyboard snapshots, with keyboard shortcuts. Canvas drags and timeline group-retiming operations are grouped into one transaction.
-- Keyframe group editing (v0.4): `lib/keyframe-tools.ts` deep-copies poses and foot anchors, pastes a selected group at the playhead with fresh IDs and preserved relative frame offsets, and retimes a selection by a shared delta.
-- Group paste checks same-actor/same-frame uniqueness and shifts the entire copied group forward to the next available range. It does not overwrite existing keys; it fails cleanly when no range fits.
-- Timeline multi-select uses Shift-click to add keys and Ctrl/Cmd-click to remove keys. Dragging any selected marker retimes the entire selected group. Moves that would collide with a stationary key or leave the scene bounds are rejected.
-- The keyframe clipboard is held in page memory only. It is not persisted and is not the operating-system clipboard.
-- Local storage namespace is v3 and reads v2/v1 as fallbacks. v0.4 adds no persisted schema fields, so existing project data remains compatible.
+Audio Timeline supports one imported music track and one dialogue track for the current browser session. Each has independent volume; SFX uses a separate gain bus. Music/dialogue are mixed during full-film export but remain in component memory and are not serialized into `.stickforge` project files. Re-import after reload.
 
-## Remaining animation-engine work
+## 6. Video and sprite-sheet export
 
-- Toe/heel roll, multi-contact foot shapes and automatic gait / footstep planning.
-- Editable hitbox/hurtbox shapes, semantic contact targets and optional collision response.
-- Spline motion paths, camera tracks and environmental collision.
-- Frame-accurate full-project rendering and audio sync.
+- Full-film export iterates scenes in order, renders 960×540 logical content into a 1920×1080 backing canvas and targets 24 FPS.
+- WebM uses browser MediaRecorder. MP4 is offered only if the browser supports a known MP4 MediaRecorder MIME type. Actual codecs, pacing and playback must be browser-tested.
+- GIF uses `workers/gif-encoder.worker.ts`, output 480×270 at 12 FPS, silent and maximum 10 seconds.
+- Browser tab must remain visible for video export. Long render jobs are not persisted or resumable.
+- SpriteSheetEditor imports raster sheets, slices a configurable grid and exports each cell as PNG. It does not generate artwork.
 
-## v0.4.5 audit follow-up
+## 7. Project storage and cloud sync
 
-- `lib/storyboard-normalizer.ts` allocates scene frame durations so the sum equals the user's requested project duration. Beat ranges are scaled, ordered and made non-overlapping while reserving at least three frames per beat.
-- `lib/project-storage.ts` validates local project data, including bounded coordinates, unique scene/beat/keyframe IDs, non-overlapping beat intervals, whole-second project duration and one key per actor/frame. v1/v2 storage fallback remains supported.
-- Studio hydration is completed before the autosave effect can write, preventing the initial demo state from overwriting a saved project.
-- New scene creation is limited to six scenes and a total of 60 seconds; each scene is capped at 32 beats.
-- WebM export uses an offscreen canvas and draws each frame directly, preferring `captureStream(0)` plus `requestFrame()` and falling back to automatic `captureStream(24)`. The export covers the entire active scene and does not include editor overlays.
-- Corrupt local project JSON is backed up under a `-recovery` storage key before the invalid main record is removed. Autosave is blocked when the recovery key already exists or cannot be written.
-- The API has a 16 KiB request cap, requires JSON content type, uses an 8,000-token completion budget, 45-second Groq timeout, timing-safe access-code comparison, 512-character access-code header cap, placeholder rejection and a mandatory production access-code guard.
-- `lib/groq-config.ts` owns the model allowlist and strict Structured Outputs capability. Current Groq documentation lists GPT-OSS 20B/120B and Qwen 3.8 27B as strict-capable. The strict request schema intentionally omits unconfirmed array size keywords; Zod enforces scene/beat counts after the response.
+### Local project
 
-## Vercel deployment constraints
+`lib/project-storage.ts` validates, migrates, bounds and recovers localStorage data. `lib/project-file.ts` imports/exports versioned `.stickforge` JSON; `lib/scene-tools.ts` handles scene duplicate/reorder/delete with new IDs and duration recalculation.
 
-- Next.js API routes execute in serverless functions; they should make short API calls and return a storyboard, not render a full-length video on the server.
-- The current browser-only Canvas/MediaRecorder export avoids server-side FFmpeg binaries. It renders the active scene frame-by-frame to an offscreen 960×540 canvas at 24 FPS, but recording still depends on browser MediaRecorder and canvas-capture support.
-- Do not add a large server-side render workload to a Vercel Function without checking duration, memory, bundle size and platform limits.
-- A future full-quality render architecture may use browser WebCodecs, a dedicated render worker/service, or another controlled render environment. Choose only after a performance prototype.
+### Supabase Cloud Sync (optional)
 
-## Security boundaries
+Cloud UI is in `components/cloud-sync-panel.tsx`. Server API proxies:
+- `POST /api/cloud/auth`: email/password sign-in/sign-up/logout.
+- `GET /api/cloud/status`: config and cookie-session status.
+- `GET/POST/DELETE /api/cloud/projects`: list/save/delete.
+- `GET /api/cloud/projects/[id]`: fetch one project payload.
 
-- `GROQ_API_KEY` is server-only.
-- `/api/health` can reveal whether configuration exists, but must not reveal secret values or metadata that expose the key.
-- Production `STICKFORGE_ACCESS_CODE` is mandatory (minimum 16 characters; common placeholders and leading/trailing whitespace are rejected; 32+ random characters recommended). The client holds the shared code in React memory and sends it in `x-studio-access-code`; it is not persisted in localStorage. Local development may omit it.
-- The shared-code gate is not a full authentication system or a persistent rate limiter. Add durable rate limiting and account/session controls before treating a public deployment as multi-user production-ready.
-- All external inputs and model outputs must be validated.
-- Model-generated text is data. Never `eval`, execute, or dynamically import it.
-- localStorage contains project content only; never put API credentials there.
+`lib/supabase-server.ts` validates HTTPS config, stores access/refresh/expiry in HttpOnly SameSite Strict cookies (Secure in production), refreshes near expiry and rejects cross-origin mutation requests. Supabase REST is called with the signed-in user's access token, not service-role key. `supabase/schema.sql` creates table and RLS policies requiring `auth.uid() = user_id` for CRUD.
 
-## Persistence evolution
+Cloud Sync requires owner-supplied `SUPABASE_URL`, `SUPABASE_ANON_KEY`, SQL schema setup and Auth configuration. Contract tests pass but no live Supabase environment has been tested. External audio files are not included in cloud project payloads.
 
-Current: localStorage in the browser. v0.4.2 waits for project hydration before autosaving, validates stored scene/beat/keyframe identities and coordinate ranges, rejects overlapping beat intervals and non-whole-second project totals, backs up corrupt JSON before skipping it, and keeps the keyframe clipboard transient page state. v0.4.3 also refuses to overwrite the previous restorable snapshot when the serialized project exceeds the 5 MiB parser limit. v0.4.4 measures that limit as UTF-8 bytes in both the save and restore paths, and rejects known Groq API-key placeholders in health and generation checks. v0.4.5 compiles neutral stance/reset beats and composite guard-kick beats correctly, reserves a three-frame minimum for normalized beats, and keeps deduplicated identifiers within the schema limit.
+See `docs/SUPABASE_CLOUD_SYNC.md`.
 
-Future sequence:
-1. Add project JSON export/import for user-controlled backups.
-2. Decide the database and ownership model.
-3. Add auth and authorization.
-4. Persist projects/assets and handle versioning/conflicts.
-5. Add collaboration only if requested.
+## 8. Security and deploy
 
-Do not add a database solely for appearance. Define project ownership, privacy, asset storage, quotas and recovery first.
+- Groq key server only.
+- Production AI routes require a non-placeholder shared `STICKFORGE_ACCESS_CODE`.
+- Shared code is a deployment gate only, not full user auth/rate limiting.
+- Bounded request bodies, strict model allowlist, Zod, sanitized provider errors and upstream timeout are enforced.
+- Groq AI routes use Node runtime, 45s upstream timeout and `maxDuration=60`.
+- Cloud uses same-origin checks, HttpOnly cookies, user-token PostgREST calls and RLS.
+- GitHub Actions runs install, tests, full typecheck and build when dependencies can install.
+
+## 9. Verification status
+
+- `npm test`: 24 deterministic regression suites pass.
+- Source syntax scan: 45 TS/TSX modules (including GIF worker) and one declaration file, zero syntax diagnostics.
+- `npx tsc -p tsconfig.core-audit.json --pretty false`: strict isolated core check passes.
+- npm registry timeout prevented lockfile generation and dependency installation. Full Next.js typecheck/build, browser QA, live Groq, live Supabase and live Vercel deployment are unverified.
+- Do not label the release production-verified until `docs/RELEASE_CHECKLIST.md` is completed.
 
 
+## Sprite sheet slicing
 
-## v0.4.6 deployment follow-up
-
-The `POST /api/generate` App Router handler exports `maxDuration = 60` seconds, with a 45-second abort timeout for its upstream Groq request. `scripts/test-deployment-config.cjs` guards the relationship so the upstream timeout remains shorter than the Vercel function budget. Actual plan/region deployment behavior still needs owner-side verification.
+`lib/sprite-sheet.ts` calculates pixel-exact row-major cell rectangles. Grid remainder pixels are distributed by integer boundaries so every source pixel belongs to exactly one cell. The UI caps the grid at 256 cells and rejects malformed dimensions and out-of-range selections.

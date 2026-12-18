@@ -1,4 +1,15 @@
-import type { RigKeyframe } from "@/lib/types";
+import type { CharacterId, RigKeyframe } from "@/lib/types";
+
+
+/** Return only an explicitly selected keyframe for the active actor. */
+export function findSelectedRigKeyframe(
+  keyframes: RigKeyframe[],
+  selectedId: string | null,
+  actor: CharacterId
+): RigKeyframe | null {
+  if (!selectedId) return null;
+  return keyframes.find((keyframe) => keyframe.id === selectedId && keyframe.actor === actor) ?? null;
+}
 
 export interface PasteKeyframesResult {
   keyframes: RigKeyframe[];
@@ -17,6 +28,7 @@ export function cloneRigKeyframes(keyframes: RigKeyframe[]): RigKeyframe[] {
     .map((keyframe) => ({
       ...keyframe,
       pose: { ...keyframe.pose },
+      motionCurve: keyframe.motionCurve ? { ...keyframe.motionCurve } : undefined,
       footLocks: keyframe.footLocks ? {
         leftFoot: keyframe.footLocks.leftFoot ? { ...keyframe.footLocks.leftFoot } : keyframe.footLocks.leftFoot,
         rightFoot: keyframe.footLocks.rightFoot ? { ...keyframe.footLocks.rightFoot } : keyframe.footLocks.rightFoot

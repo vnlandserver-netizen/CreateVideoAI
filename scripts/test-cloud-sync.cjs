@@ -1,0 +1,50 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const ts = require("typescript");
+const root = path.join(__dirname, "..");
+const source = fs.readFileSync(path.join(root, "lib/supabase-server.ts"), "utf8");
+const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, esModuleInterop: true } }).outputText;
+const loaded = { exports: {} };
+new Function("require", "module", "exports", js)((request) => request === "next/server" ? {} : require(request), loaded, loaded.exports);
+const cloud = loaded.exports;
+const config = { SUPABASE_URL: process.env.SUPABASE_URL, SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY };
+try {
+  process.env.SUPABASE_URL = "https://project.supabase.co";
+  process.env.SUPABASE_ANON_KEY = "public-anon-key-for-tests";
+  assert.deepEqual(cloud.getSupabaseServerConfig(), { url: "https://project.supabase.co", anonKey: "public-anon-key-for-tests" });
+  process.env.SUPABASE_URL = "http://project.supabase.co";
+  assert.equal(cloud.getSupabaseServerConfig(), null, "cloud sync must reject insecure HTTP endpoints");
+  process.env.SUPABASE_URL = "https://project.supabase.co";
+  process.env.SUPABASE_ANON_KEY = "your_supabase_anon_key";
+  assert.equal(cloud.getSupabaseServerConfig(), null, "cloud sync must reject placeholders");
+  assert.equal(cloud.isSameOriginRequest(new Request("https://app.example/api/cloud", { headers: { origin: "https://app.example" } })), true);
+  assert.equal(cloud.isSameOriginRequest(new Request("https://app.example/api/cloud", { headers: { origin: "https://attacker.example" } })), false);
+  assert.equal(cloud.isSameOriginRequest(new Request("https://app.example/api/cloud", { headers: { "sec-fetch-site": "cross-site" } })), false);
+  const session = cloud.readCloudSessionCookies(new Request("https://app.example", { headers: { cookie: "sf_cloud_access=token%2Bvalue; sf_cloud_refresh=refresh; sf_cloud_expiry=1700000000000" } }));
+  assert.equal(session.accessToken, "token+value");
+  assert.equal(session.refreshToken, "refresh");
+  assert.equal(session.expiresAt, 1700000000000);
+  const authSource = fs.readFileSync(path.join(root, "app/api/cloud/auth/route.ts"), "utf8");
+  const projectSource = fs.readFileSync(path.join(root, "app/api/cloud/projects/route.ts"), "utf8");
+  const itemSource = fs.readFileSync(path.join(root, "app/api/cloud/projects/[id]/route.ts"), "utf8");
+  const sql = fs.readFileSync(path.join(root, "supabase/schema.sql"), "utf8");
+  assert.match(source, /httpOnly/i);
+  assert.match(authSource, /isSameOriginRequest/);
+  assert.match(projectSource, /parseSavedProject/);
+  assert.match(projectSource, /MAX_CLOUD_BODY_BYTES/);
+  const deleteHandler = projectSource.match(/export async function DELETE\(request: Request\) \{([\s\S]*?)\n\}/)?.[1] ?? "";
+  assert.match(deleteHandler, /isSameOriginRequest\(request\)/, "cloud project deletion must enforce the same-origin guard");
+  assert.match(itemSource, /resolveCloudSession/);
+  assert.match(sql, /enable row level security/i);
+  assert.equal((sql.match(/auth\.uid\(\) = user_id/g) || []).length, 5, "each CRUD policy must scope rows to the signed-in user");
+  console.log("Cloud sync tests passed (HTTPS config, placeholder rejection, same-origin guard, HttpOnly session, payload validation and RLS schema).");
+} finally {
+  if (config.SUPABASE_URL === undefined) delete process.env.SUPABASE_URL; else process.env.SUPABASE_URL = config.SUPABASE_URL;
+  if (config.SUPABASE_ANON_KEY === undefined) delete process.env.SUPABASE_ANON_KEY; else process.env.SUPABASE_ANON_KEY = config.SUPABASE_ANON_KEY;
+}
+
+const cloudWriteRoute = fs.readFileSync(path.join(root, "app/api/cloud/projects/route.ts"), "utf8");
+const cloudReadRoute = fs.readFileSync(path.join(root, "app/api/cloud/projects/[id]/route.ts"), "utf8");
+assert.match(cloudWriteRoute, /typeof serializedProject !== "string"/, "missing cloud project payload must return a 400 instead of throwing from parser");
+assert.match(cloudReadRoute, /typeof serializedProject !== "string"/, "missing upstream payload must return 422 instead of throwing from parser");

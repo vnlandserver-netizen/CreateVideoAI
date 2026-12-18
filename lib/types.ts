@@ -1,5 +1,19 @@
+export interface CharacterProportions {
+  headScale: number;
+  torsoScale: number;
+  armScale: number;
+  legScale: number;
+  limbScale: number;
+}
+export type CharacterProportionSet = Record<CharacterId, CharacterProportions>;
+
 export type CharacterId = "vector" | "raze";
 export type BeatActor = CharacterId | "both";
+export type BeatActionType = "attack" | "defense" | "movement" | "reaction" | "clash" | "stance" | "environment";
+export type ReactionType = "none" | "block" | "dodge" | "recoil" | "heavy-recoil" | "launch" | "stagger" | "counter";
+export type TrajectoryType = "direct" | "arc" | "sweep" | "dash" | "backstep" | "jump" | "fall" | "stationary";
+export type VfxCue = "speed-trail" | "afterimage" | "impact-burst" | "block-sparks" | "shockwave" | "dust" | "energy-aura" | "slash-trail";
+export type SoundCue = "none" | "whoosh" | "punch" | "kick" | "block" | "energy" | "explosion" | "footstep";
 export type EasingName = "linear" | "ease-in" | "ease-out" | "ease-in-out";
 
 /** Angles are degrees. Arm/leg angles are measured from the local downward axis. */
@@ -29,6 +43,21 @@ export type RigHandleId =
   | "leftElbow" | "leftHand" | "rightElbow" | "rightHand"
   | "leftKnee" | "leftFoot" | "rightKnee" | "rightFoot";
 
+export interface MotionCurve {
+  /** Cubic Bezier offsets relative to the start and end root positions. */
+  type: "bezier";
+  control1X: number;
+  control1Y: number;
+  control2X: number;
+  control2Y: number;
+}
+
+export interface CombatZoneSettings {
+  enabled: boolean;
+  hitRadius: number;
+  hurtRadius: number;
+}
+
 export interface RigKeyframe {
   id: string;
   frame: number;
@@ -38,6 +67,8 @@ export interface RigKeyframe {
   pose: RigPose;
   /** World-space foot anchors. Null means the foot is free. */
   footLocks?: FootLocks;
+  /** Optional cubic Bezier root trajectory from the previous keyframe to this one. */
+  motionCurve?: MotionCurve;
 }
 
 export interface AnimationBeat {
@@ -50,6 +81,19 @@ export interface AnimationBeat {
   target: string;
   effect: string;
   impact: number;
+  /** Enriched choreography metadata. Optional to migrate v0.1-v0.4 local projects. */
+  actionType?: BeatActionType;
+  targetActor?: CharacterId | "none";
+  reaction?: ReactionType;
+  trajectory?: TrajectoryType;
+  contactRatio?: number;
+  vfx?: VfxCue[];
+  sound?: SoundCue;
+  /** AI-authored full rig snapshots at the action/contact pose; optional for legacy projects. */
+  actorPose?: RigPose;
+  targetPose?: RigPose;
+  /** Editable attack/defense radii. Defaults are inferred for legacy projects. */
+  combatZones?: CombatZoneSettings;
 }
 
 export interface AnimationScene {

@@ -13,8 +13,16 @@ export function findAvailableBeatSlot(
   preferredLength = 18,
   minimumLength = 8
 ): BeatSlot | null {
-  if (!Number.isInteger(durationFrames) || durationFrames < minimumLength || !Number.isFinite(requestedStart)) return null;
-  const length = Math.max(minimumLength, Math.round(preferredLength));
+  if (
+    !Number.isInteger(durationFrames) || durationFrames < 1
+    || !Number.isFinite(requestedStart)
+    || !Number.isFinite(preferredLength)
+    || !Number.isFinite(minimumLength)
+    || minimumLength < 1
+  ) return null;
+  const minLength = Math.max(1, Math.round(minimumLength));
+  if (durationFrames < minLength) return null;
+  const length = Math.max(minLength, Math.round(preferredLength));
   const sorted = [...beats].sort((a, b) => a.startFrame - b.startFrame || a.endFrame - b.endFrame);
   const startCandidates = [...new Set([clamp(Math.round(requestedStart), 0, durationFrames - minimumLength), 0])];
 
@@ -48,8 +56,11 @@ export function updateBeatTiming(
 ): BeatTimingResult {
   const current = beats.find((beat) => beat.id === beatId);
   if (!current) return { ok: false, reason: "missing-beat" };
+  if (!Number.isInteger(durationFrames) || durationFrames < 1) return { ok: false, reason: "invalid-range" };
   const startWasChanged = patch.startFrame !== undefined;
   const endWasChanged = patch.endFrame !== undefined;
+  if (startWasChanged && !Number.isFinite(patch.startFrame)) return { ok: false, reason: "invalid-range" };
+  if (endWasChanged && !Number.isFinite(patch.endFrame)) return { ok: false, reason: "invalid-range" };
   let startFrame = startWasChanged ? Math.round(patch.startFrame as number) : current.startFrame;
   let endFrame = endWasChanged ? Math.round(patch.endFrame as number) : current.endFrame;
   if (startWasChanged && !endWasChanged) endFrame = startFrame + (current.endFrame - current.startFrame);

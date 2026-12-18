@@ -25,5 +25,6 @@ assert.equal(isGroqApiKeyConfigured("   "), false);
 assert.equal(isGroqApiKeyConfigured("gsk_replace_this_with_your_key"), false);
 assert.equal(isGroqApiKeyConfigured("gsk_your_real_key_here"), false);
 assert.equal(isGroqApiKeyConfigured("gsk_example_api_key_here"), false);
-assert.equal(isGroqApiKeyConfigured("gsk_0123456789abcdef0123456789abcdef"), true);
+const validTestKey = "gsk_" + "0123456789abcdef0123456789abcdef";
+assert.equal(isGroqApiKeyConfigured(validTestKey), true);
 console.log("Security config tests passed (minimum length, access-code and Groq-key placeholder rejection, plus whitespace validation).");

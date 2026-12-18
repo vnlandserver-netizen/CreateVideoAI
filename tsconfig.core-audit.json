@@ -1,13 +1,20 @@
 {
   "compilerOptions": {
     "target": "ES2020",
-    "lib": ["ES2020", "DOM"],
+    "lib": [
+      "ES2020",
+      "DOM"
+    ],
     "strict": true,
     "noEmit": true,
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "baseUrl": ".",
-    "paths": { "@/*": ["./*"] },
+    "paths": {
+      "@/*": [
+        "./*"
+      ]
+    },
     "skipLibCheck": true
   },
   "include": [
@@ -19,6 +26,19 @@
     "lib/project-storage.ts",
     "lib/beat-timeline.ts",
     "lib/security.ts",
-    "lib/groq-config.ts"
+    "lib/groq-config.ts",
+    "lib/beat-metadata.ts",
+    "lib/audio-cues.ts",
+    "lib/audio-engine.ts",
+    "lib/project-file.ts",
+    "lib/scene-tools.ts",
+    "lib/animation-toolkit.ts",
+    "lib/combat-engine.ts",
+    "lib/combo-library.ts",
+    "lib/gif-encoder.ts",
+    "lib/gif-worker-client.ts",
+    "lib/scene-quality.ts",
+    "workers/gif-encoder.worker.ts",
+    "lib/sprite-sheet.ts"
   ]
 }

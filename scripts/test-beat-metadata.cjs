@@ -1,0 +1,71 @@
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const ts = require("typescript");
+
+const source = require("node:fs").readFileSync(path.join(__dirname, "..", "lib/beat-metadata.ts"), "utf8");
+const compiled = ts.transpileModule(source, {
+  compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, esModuleInterop: true }
+}).outputText;
+const loadedModule = { exports: {} };
+new Function("require", "module", "exports", compiled)((name) => {
+  if (name === "@/lib/types") return {};
+  return require(name);
+}, loadedModule, loadedModule.exports);
+const { normalizeBeatMetadata } = loadedModule.exports;
+
+const legacyStance = normalizeBeatMetadata({
+  id: "stance", startFrame: 0, endFrame: 12, actor: "vector", action: "Enter combat stance", move: "guard", target: "none", effect: "none", impact: 1
+});
+assert.equal(legacyStance.actionType, "stance");
+assert.equal(legacyStance.targetActor, "none", "non-interactive stance beats should not acquire a fake target");
+assert.equal(legacyStance.reaction, "none");
+
+const selfTarget = normalizeBeatMetadata({
+  id: "self-target", startFrame: 0, endFrame: 12, actor: "vector", action: "Punch", move: "direct", target: "raze", effect: "flash", impact: 3, targetActor: "vector", reaction: "recoil"
+});
+assert.equal(selfTarget.targetActor, "raze", "an actor must never be normalized as its own target");
+
+const simultaneous = normalizeBeatMetadata({
+  id: "clash", startFrame: 0, endFrame: 12, actor: "both", action: "Weapon clash", move: "simultaneous", target: "each other", effect: "sparks", impact: 4, targetActor: "raze"
+});
+assert.equal(simultaneous.targetActor, "none", "simultaneous clashes must not declare one fighter as its own target");
+const explicitNoVfx = normalizeBeatMetadata({
+  id: "quiet-hit", startFrame: 0, endFrame: 12, actor: "vector", action: "Punch", move: "direct strike", target: "raze", effect: "none", impact: 2, vfx: []
+});
+assert.deepEqual(explicitNoVfx.vfx, [], "an explicit empty VFX list must suppress inferred effects");
+const inferredLegacyVfx = normalizeBeatMetadata({
+  id: "legacy-hit", startFrame: 0, endFrame: 12, actor: "vector", action: "Punch", move: "direct strike", target: "raze", effect: "flash", impact: 2
+});
+assert.ok(inferredLegacyVfx.vfx.includes("impact-burst"), "legacy beats without a VFX field should infer an effect");
+
+const ambiguousHit = normalizeBeatMetadata({
+  id: "hit-with-no-reaction", startFrame: 0, endFrame: 12, actor: "vector", action: "Punch",
+  move: "direct strike", target: "raze torso", effect: "impact flash", impact: 3,
+  actionType: "attack", targetActor: "raze", reaction: "none"
+});
+assert.equal(ambiguousHit.reaction, "recoil", "a successful attack cannot silently leave its target without a reaction");
+
+const explicitMiss = normalizeBeatMetadata({
+  id: "missed-punch", startFrame: 0, endFrame: 12, actor: "vector", action: "Punch misses",
+  move: "overextended swing", target: "out of range; no contact with RAZE", effect: "speed trail", impact: 2,
+  actionType: "attack", targetActor: "raze", reaction: "none"
+});
+assert.equal(explicitMiss.reaction, "none", "an explicitly missed attack may have no contact reaction");
+
+
+const attackWithoutTarget = normalizeBeatMetadata({
+  id: "attack-with-none-target", startFrame: 0, endFrame: 12, actor: "vector", action: "Punch",
+  move: "direct strike", target: "raze torso", effect: "impact flash", impact: 3,
+  actionType: "attack", targetActor: "none", reaction: "none"
+});
+assert.equal(attackWithoutTarget.targetActor, "raze", "a successful attack with targetActor=none must recover the opposing target");
+assert.equal(attackWithoutTarget.reaction, "recoil", "a recovered successful attack must get a visible target reaction");
+const whiffWithoutTarget = normalizeBeatMetadata({
+  id: "attack-whiffs", startFrame: 0, endFrame: 12, actor: "vector", action: "Punch",
+  move: "overextended swing", target: "misses into empty space", effect: "speed trail", impact: 2,
+  actionType: "attack", targetActor: "none", reaction: "none"
+});
+assert.equal(whiffWithoutTarget.targetActor, "none", "an explicit whiff may remain without a target actor");
+assert.equal(whiffWithoutTarget.reaction, "none", "an explicit whiff should not fabricate a hit reaction");
+
+console.log("Beat metadata tests passed (legacy inference, non-interactive stance and safe target normalization).");

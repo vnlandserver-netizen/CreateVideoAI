@@ -9,7 +9,12 @@ function loadTs(relativePath) {
     compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, esModuleInterop: true }
   }).outputText;
   const module = { exports: {} };
-  new Function("require", "module", "exports", compiled)((name) => require(name), module, module.exports);
+  new Function("require", "module", "exports", compiled)((name) => {
+    if (name === "@/lib/beat-metadata") return loadTs("lib/beat-metadata.ts");
+    if (name === "@/lib/rig-geometry") return loadTs("lib/rig-geometry.ts");
+    if (name === "@/lib/types") return {};
+    return require(name);
+  }, module, module.exports);
   return module.exports;
 }
 
@@ -37,6 +42,19 @@ assert.equal(parsed.storyboard.scenes[0].rigKeyframes[0].footLocks.leftFoot.x, 2
 assert.equal(parsed.projectName, "Project");
 assert.equal(parsed.durationSeconds, 5, "scene frame totals are authoritative over stale duration metadata");
 assert.equal(parsed.storyboard.durationSeconds, 5);
+assert.equal(parsed.storyboard.scenes[0].beats[0].targetActor, "raze", "legacy beat migration should infer the opponent as the reaction target");
+assert.ok(parsed.storyboard.scenes[0].beats[0].vfx.includes("speed-trail"), "legacy effect text should migrate into executable VFX cues");
+
+const poseSnapshotProject = structuredClone(base);
+poseSnapshotProject.storyboard.scenes[0].beats[0].actorPose = rigPose;
+poseSnapshotProject.storyboard.scenes[0].beats[0].targetPose = { ...rigPose, rootX: 665, torsoRotation: 28 };
+const poseSnapshotParsed = parseSavedProject(JSON.stringify(poseSnapshotProject));
+assert.ok(poseSnapshotParsed, "projects with AI numeric pose snapshots should restore");
+assert.equal(poseSnapshotParsed.storyboard.scenes[0].beats[0].actorPose.rootX, 315, "actor pose snapshot should survive project persistence");
+assert.equal(poseSnapshotParsed.storyboard.scenes[0].beats[0].targetPose.rootX, 665, "target pose snapshot should survive project persistence");
+const invalidAiPose = structuredClone(poseSnapshotProject);
+invalidAiPose.storyboard.scenes[0].beats[0].actorPose.rootX = 1e9;
+assert.equal(parseSavedProject(JSON.stringify(invalidAiPose)), null, "out-of-bounds AI rig pose snapshots should be rejected");
 
 const legacy = structuredClone(base);
 delete legacy.storyboard.characters;

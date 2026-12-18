@@ -1,4 +1,6 @@
-import type { AnimationBeat, AnimationScene, CharacterId, EasingName, RigKeyframe, RigPose, Storyboard } from "@/lib/types";
+import type { AnimationBeat, AnimationScene, CharacterId, EasingName, RigKeyframe, RigPose, Storyboard, CharacterProportionSet } from "@/lib/types";
+import { normalizeBeatMetadata } from "@/lib/beat-metadata";
+import { DEFAULT_CHARACTER_PROPORTIONS, normalizeCharacterProportions } from "@/lib/rig-geometry";
 
 export interface SavedProject {
   storyboard: Storyboard;
@@ -8,6 +10,7 @@ export interface SavedProject {
   intensity: "high" | "extreme";
   model: string;
   speed: "fast" | "extreme";
+  characterProportions: CharacterProportionSet;
 }
 
 const POSE_KEYS: Array<keyof RigPose> = [
@@ -17,6 +20,11 @@ const POSE_KEYS: Array<keyof RigPose> = [
 ];
 const EASINGS: EasingName[] = ["linear", "ease-in", "ease-out", "ease-in-out"];
 const MODELS = ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"];
+const ACTION_TYPES = ["attack", "defense", "movement", "reaction", "clash", "stance", "environment"];
+const REACTIONS = ["none", "block", "dodge", "recoil", "heavy-recoil", "launch", "stagger", "counter"];
+const TRAJECTORIES = ["direct", "arc", "sweep", "dash", "backstep", "jump", "fall", "stationary"];
+const VFX_CUES = ["speed-trail", "afterimage", "impact-burst", "block-sparks", "shockwave", "dust", "energy-aura", "slash-trail"];
+const SOUND_CUES = ["none", "whoosh", "punch", "kick", "block", "energy", "explosion", "footstep"];
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const isText = (value: unknown): value is string => typeof value === "string";
 const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
@@ -44,6 +52,13 @@ function isFootLocks(value: unknown): boolean {
   return ["leftFoot", "rightFoot"].every((key) => value[key] === undefined || value[key] === null || isPoint(value[key]));
 }
 
+
+function isMotionCurve(value: unknown): boolean {
+  if (!isRecord(value) || value.type !== "bezier") return false;
+  const coordinates = [value.control1X, value.control1Y, value.control2X, value.control2Y];
+  return coordinates.every((coordinate) => isNumber(coordinate) && Math.abs(coordinate) <= 500);
+}
+
 function isRigKeyframe(value: unknown, durationFrames: number): value is RigKeyframe {
   return isRecord(value)
     && isText(value.id) && value.id.trim().length > 0 && value.id.length <= 120
@@ -55,7 +70,8 @@ function isRigKeyframe(value: unknown, durationFrames: number): value is RigKeyf
     && isText(value.label) && value.label.trim().length > 0 && value.label.length <= 100
     && EASINGS.includes(value.easing as EasingName)
     && isPose(value.pose)
-    && isFootLocks(value.footLocks);
+    && isFootLocks(value.footLocks)
+    && (value.motionCurve === undefined || isMotionCurve(value.motionCurve));
 }
 
 function isBeat(value: unknown, durationFrames: number): value is AnimationBeat {
@@ -75,7 +91,22 @@ function isBeat(value: unknown, durationFrames: number): value is AnimationBeat 
     && isText(value.effect) && value.effect.trim().length > 0 && value.effect.length <= 240
     && isNumber(value.impact) && Number.isInteger(value.impact)
     && value.impact >= 1
-    && value.impact <= 5;
+    && value.impact <= 5
+    && (value.actionType === undefined || ACTION_TYPES.includes(String(value.actionType)))
+    && (value.targetActor === undefined || value.targetActor === "none" || isActor(value.targetActor))
+    && (value.reaction === undefined || REACTIONS.includes(String(value.reaction)))
+    && (value.trajectory === undefined || TRAJECTORIES.includes(String(value.trajectory)))
+    && (value.contactRatio === undefined || (isNumber(value.contactRatio) && value.contactRatio >= 0.35 && value.contactRatio <= 0.85))
+    && (value.vfx === undefined || (Array.isArray(value.vfx) && value.vfx.length <= 8 && value.vfx.every((cue) => VFX_CUES.includes(String(cue)))) )
+    && (value.sound === undefined || SOUND_CUES.includes(String(value.sound)))
+    && (value.actorPose === undefined || isPose(value.actorPose))
+    && (value.targetPose === undefined || isPose(value.targetPose))
+    && (value.combatZones === undefined || (
+      isRecord(value.combatZones)
+      && typeof value.combatZones.enabled === "boolean"
+      && isNumber(value.combatZones.hitRadius) && value.combatZones.hitRadius >= 6 && value.combatZones.hitRadius <= 80
+      && isNumber(value.combatZones.hurtRadius) && value.combatZones.hurtRadius >= 8 && value.combatZones.hurtRadius <= 100
+    ));
 }
 
 function isScene(value: unknown): value is AnimationScene {
@@ -101,6 +132,15 @@ function isScene(value: unknown): value is AnimationScene {
   return true;
 }
 
+function isCharacterProportionSet(value: unknown): value is CharacterProportionSet {
+  if (!isRecord(value)) return false;
+  return (["vector", "raze"] as const).every((actor) => {
+    const item = value[actor];
+    if (!isRecord(item)) return false;
+    return ["headScale", "torsoScale", "armScale", "legScale", "limbScale"].every((key) => isNumber(item[key]) && item[key] >= 0.65 && item[key] <= 1.45);
+  });
+}
+
 export function parseSavedProject(raw: string): SavedProject | null {
   // Reject oversized strings before encoding, then enforce a true UTF-8 byte budget.
   if (raw.length > MAX_PROJECT_JSON_BYTES) return null;
@@ -110,8 +150,13 @@ export function parseSavedProject(raw: string): SavedProject | null {
     if (!isRecord(value) || !isRecord(value.storyboard)) return null;
     const source = value.storyboard;
     if (!Array.isArray(source.scenes) || source.scenes.length < 1 || source.scenes.length > 6 || !source.scenes.every(isScene)) return null;
-    const scenes = source.scenes as AnimationScene[];
-    if (new Set(scenes.map((scene) => scene.id)).size !== scenes.length) return null;
+    const rawScenes = source.scenes as AnimationScene[];
+    if (new Set(rawScenes.map((scene) => scene.id)).size !== rawScenes.length) return null;
+    // Migrate v0.1-v0.4 beats to executable combat metadata when a project is opened.
+    const scenes = rawScenes.map((scene) => ({
+      ...scene,
+      beats: scene.beats.map((beat) => normalizeBeatMetadata(beat))
+    }));
     const totalFrames = scenes.reduce((sum, scene) => sum + scene.durationFrames, 0);
     if (totalFrames < 1 || totalFrames > MAX_PROJECT_FRAMES || totalFrames % 24 !== 0) return null;
     const durationFromScenes = totalFrames / 24;
@@ -133,7 +178,10 @@ export function parseSavedProject(raw: string): SavedProject | null {
       durationSeconds,
       intensity: value.intensity === "high" ? "high" : "extreme",
       model: isText(value.model) && MODELS.includes(value.model) ? value.model : "openai/gpt-oss-20b",
-      speed: value.speed === "extreme" ? "extreme" : "fast"
+      speed: value.speed === "extreme" ? "extreme" : "fast",
+      characterProportions: isCharacterProportionSet(value.characterProportions)
+        ? { vector: normalizeCharacterProportions(value.characterProportions.vector, "vector"), raze: normalizeCharacterProportions(value.characterProportions.raze, "raze") }
+        : { vector: { ...DEFAULT_CHARACTER_PROPORTIONS.vector }, raze: { ...DEFAULT_CHARACTER_PROPORTIONS.raze } }
     };
   } catch {
     return null;

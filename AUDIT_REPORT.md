@@ -1,143 +1,99 @@
-# STICKFORGE AI — Full-source audit report
+# STICKFORGE AI v1.1.2 — Full Source Audit Report
 
-**Audited release:** `0.4.6`  
 **Audit date:** 2026-12-18  
-**Target:** Windows local development → GitHub → Vercel  
-**Result:** Static-source and dependency-light regression audit completed. Full dependency-backed build and browser/provider runtime checks remain unverified.
+**Audited source:** v1.1.0 expanded source, corrected through v1.1.1 and v1.1.2  
+**Scope:** complete tracked source tree; TypeScript/TSX syntax; isolated core strict typing; AI/API contracts; rig, IK, keyframe and beat compilation; scene QA; GIF LZW encoder; sprite-sheet slicing; project import/export; audio scheduling; Cloud Sync request contracts; deployment configuration; secrets and archive contents.
 
-## 1. Audit scope
+## Executive result
 
-The audit inspected the full tracked application source and project handover material, including:
+The audit fixed concrete correctness issues in legacy combat-beat handling, scene QA, GIF LZW code-width transitions and sprite-sheet cell geometry. The final source passes **24 deterministic regression suites**, a syntax scan of **45 TypeScript/TSX modules plus one declaration file**, and strict isolated core typechecking. GIFs were independently decoded with Pillow and compared to their input palette indices. Sprite-sheet tests verify every source pixel is covered exactly once for non-divisible grids.
 
-- Next.js App Router pages, root layout, global styles and Next.js configuration.
-- Groq generation and health API routes, request validation, strict Structured Outputs schema, model selection, access-code validation and environment-variable handling.
-- Storyboard normalization, scene/beat timing, saved-project parsing and localStorage hydration/autosave behavior.
-- Skeletal rig evaluation, keyframe compilation/interpolation, IK geometry, foot planting, collision diagnostics, keyframe group copy/paste/retiming and canvas pointer interactions.
-- Canvas rendering, browser playback and active-scene WebM capture.
-- Package scripts, runtime dependencies, environment template, Windows/GitHub handover documents and Vercel deployment notes.
+This report does **not** claim a successful full Next.js production build or live deployment. npm registry DNS returned `EAI_AGAIN`, preventing dependency installation. Browser UI, MediaRecorder, live Groq, live Supabase and Vercel end-to-end behavior remain owner-side release checks.
 
-## 2. Findings corrected
+## Concrete issues found and fixed
 
-### P0 — Project persistence and production API safety
+### 1. GIF LZW code-width transition — critical
+- **Problem:** encoder increased LZW code width at `nextCode === (1 << codeSize)`. The encoder dictionary is one entry ahead of the decoder, so the 9→10-bit transition could occur one code too early. Small files could retain a valid GIF header while larger/high-entropy images decoded incorrectly.
+- **Fix:** increase width only after `nextCode > (1 << codeSize)`; retain the 12-bit dictionary reset behavior.
+- **Verification:** deterministic 64×64 and 128×128 high-entropy GIFs independently decoded with Pillow; all 4,096 and 16,384 palette indices respectively matched input. The 128×128 fixture exercises dictionary reset. Additional 4×4, 320×180 and 640×360 outputs decoded.
+- **Regression:** deterministic SHA-256 fixtures lock both boundary and reset behavior.
 
-1. **Startup autosave ordering:** autosave is gated until local project hydration has completed, preventing the default demo project from overwriting an existing saved project.
-2. **Malformed project recovery:** invalid saved JSON is copied to a `-recovery` key before the invalid active key is skipped. Autosave is blocked when a recovery copy cannot safely be created or an older recovery copy already exists.
-3. **Oversized project restore mismatch:** restore parsing and autosave now enforce the same 5 MiB UTF-8 byte ceiling using `TextEncoder`, so multibyte strings cannot bypass the size limit. An oversized snapshot is not written, preserving the previous restorable save.
-4. **Groq placeholder misreporting:** the health endpoint previously treated any non-empty value as a configured API key, including the `.env.example` placeholder. Health status and generation now reject known placeholder patterns. The UI now says “Groq key configured” instead of implying a live provider connection.
-5. **Production Groq endpoint open by default:** production generation fails closed unless `STICKFORGE_ACCESS_CODE` is configured with at least 16 non-placeholder characters. Access-code comparison is timing-safe after byte-length equality. The access-code header is capped at 512 characters.
-6. **Request resource bounds:** request bodies are limited to 16 KiB, request content type must be JSON, and Groq calls have a 45-second timeout.
-7. **Secret handling:** the Groq key is read server-side, trimmed before use, and never returned by the health route. Common Groq API-key and access-code placeholders are rejected; access-code leading/trailing whitespace is rejected.
+### 2. Legacy simultaneous stance/reset compilation
+- **Problem:** legacy `actor="both"` beats that described neutral stance, reset or transition could be forced into clash choreography and incorrectly become strike poses.
+- **Fix:** preserve inferred action type for non-clash legacy simultaneous beats; only actual clashes use clash choreography. Keep runtime guards so simultaneous beats cannot fall through the single-actor path.
+- **Regression:** stance/reset fixtures retain neutral/guard poses and do not become punches.
 
-### P1 — AI output and timeline integrity
+### 3. Legacy metadata scene-QA false positives
+- **Problem:** older project beats may lack enriched `targetActor`, `reaction`, VFX or sound fields, despite the runtime inferring defaults. QA could report false missing-target/reaction issues.
+- **Fix:** normalize metadata before deterministic scene analysis so QA evaluates the same effective beat contract as the runtime.
+- **Regression:** legacy attacks and legacy clashes avoid false positives while malformed dual-actor attacks remain flagged.
 
-1. **Groq model capability mismatch:** model allowlist and Structured Outputs capability are centralized in `lib/groq-config.ts`. Current Groq documentation lists `openai/gpt-oss-20b`, `openai/gpt-oss-120b` and `qwen/qwen3.8-27b` as supporting strict Structured Outputs.
-2. **Strict JSON Schema compatibility:** every object is closed with `additionalProperties: false` and declares all properties in `required`. Unconfirmed array-count keywords such as `minItems` and `maxItems` are not sent to Groq; Zod enforces the scene/beat count limits after parsing.
-3. **Storyboard duration drift:** scene frame durations are normalized to the exact requested project duration at 24 FPS.
-4. **Overlapping generated beats:** beat intervals are packed into non-overlapping `[startFrame, endFrame)` ranges while reserving at least three frames per beat.
-5. **Saved-project inconsistency:** restored project duration is derived from the sum of scene frames, not stale top-level metadata. Non-whole-second totals, out-of-range timing/pose values, duplicate scene/beat/keyframe IDs, overlapping beats and duplicate actor/frame pairs are rejected.
-6. **Timeline editing safeguards:** beat retiming, keyframe group paste and group retime use bounded frame ranges and conflict checks. Keyframe paste also rejects blank/duplicate IDs and non-finite destinations; group retime rejects non-finite deltas.
-7. **Export resolution mismatch:** the visible stage and active-scene WebM export are both documented as 960×540 at 24 FPS. Export is explicitly described as active-scene-only, not full-film MP4.
-8. **Completion budget:** Groq completion budget is 8,000 tokens. This remains below the current Qwen 3.8 27B model page's 16,384-token output limit.
-9. **Neutral/composite choreography:** stance/reset/footwork beats no longer compile into accidental attacks or recoil; composite guard-and-kick beats retain both arm guard and kick-leg poses.
-10. **Beat readability:** duration normalization reserves at least three frames for every beat, preventing prep/action/recovery keyframes from collapsing into a single frame.
-11. **Identifier bounds:** deduplicated maximum-length scene/beat IDs are truncated before suffixing and remain inside the 96-character validation bound.
-12. **Vercel function timeout:** generation route exports `maxDuration = 60` seconds, leaving headroom above the 45-second Groq request timeout; a deployment-config regression test checks this relationship.
+### 4. Intentional misses incorrectly failed contact QA
+- **Problem:** deliberate whiffs/out-of-range punches were treated as successful hits that required target reactions.
+- **Fix:** explicit miss/no-contact language and metadata no longer require a hit reaction.
+- **Regression:** explicit miss fixture passes while invalid non-clash simultaneous attacks remain flagged.
 
-### P2 — Repeatable verification and handover
+### 5. GIF schedule/timebase boundaries
+- **Problem:** GIF delays use 10 ms centiseconds; frame rates above 100 sampled frames per second cannot preserve timing. Non-finite delay/loop inputs could contaminate the encoder.
+- **Fix:** reject unrepresentable frame rates, validate finite positive delays and loop counts, and distribute 8/9 centisecond delays for 24→12 FPS sampling to preserve total duration.
+- **Regression:** valid timing and malformed/high-rate cases are covered.
 
-1. Added `scripts/test-source-syntax.cjs` and made it the first suite in `npm test`.
-2. Expanded `tsconfig.core-audit.json` to cover rig, geometry, keyframe tools, storage, beat scheduling, security and Groq configuration modules.
-3. Fixed the syntax suite to parse declaration files correctly and added UTF-8 byte-limit / Groq placeholder regression cases.
-4. Updated `README.md`, `AGENT.md`, `TASK.md`, `CHANGELOG.md` and `docs/ARCHITECTURE.md` to release `0.4.5`.
-5. Added this report so another AI/developer can distinguish completed source work from unverified runtime work.
+### 6. Sprite-sheet pixel loss and stale selection — high
+- **Problem:** `floor(imageWidth / columns)` and `floor(imageHeight / rows)` discarded remainder pixels on right/bottom edges. Reducing grid dimensions after selecting a late cell could leave selection out of range and export a blank or invalid area. Large images could create unsafe canvas workloads.
+- **Fix:** add `lib/sprite-sheet.ts` to calculate cell bounds using integer start/end boundaries. Every source pixel is assigned to exactly one cell, including remainder pixels. Clamp selected index as grid dimensions change; reject impossible grids; cap grids at 256 cells; reject dimensions above 16,384 px or 32 megapixels; handle image decode errors; and revoke object URLs through effect cleanup.
+- **Regression:** pixel coverage, non-divisible dimensions, invalid dimensions, out-of-range indices and maximum grid size are tested.
 
-## 3. Regression results
+### 7. Audit coverage gaps
+- **Problem:** syntax scan originally omitted worker sources and the new sprite geometry helper from the strict isolated check.
+- **Fix:** include `workers/` and `lib/sprite-sheet.ts` in syntax/type audit configuration.
+- **Result:** 45 TS/TSX modules plus one declaration file are scanned.
 
-Release v0.4.6 adds the Vercel route execution budget regression check; the underlying choreography and persistence fixes from v0.4.5 remain included.
+### 8. Gait-cycle documentation
+- **Problem:** a comment described walk and run presets with the same cycle duration.
+- **Fix:** document 12-frame run and 24-frame walk presets at 24 FPS separately.
 
-The following commands completed successfully in the authoring environment:
+## Verification results
 
-```text
-npm test
-  test:syntax       PASS (19 TS/TSX modules + 1 declaration file)
-  test:rig          PASS
-  test:project      PASS
-  test:storyboard   PASS
-  test:beats        PASS
-  test:security     PASS
-  test:groq-config  PASS
-  test:deployment-config PASS
+| Check | Result |
+|---|---|
+| `npm test` | PASS — 24/24 deterministic regression suites |
+| Source syntax scan | PASS — 45 TypeScript/TSX modules + 1 declaration file |
+| `tsc -p tsconfig.core-audit.json --pretty false` | PASS — strict isolated core check, including GIF worker and sprite geometry helper |
+| GIF LZW boundary fixture | PASS — independently decoded with Pillow; exact pixel-index match |
+| GIF dictionary-reset fixture | PASS — independently decoded with Pillow; exact pixel-index match |
+| Sprite-sheet pixel coverage | PASS — every pixel covered exactly once in non-divisible grid fixture |
+| ZIP integrity | PASS — 93 entries verified with Python `ZipFile.testzip()` and `unzip -t`; no `.env.local`, `node_modules`, `.next` or generated cache included |
 
-Rig engine suite: 23 generated keys; IK, planted feet, collisions,
-direct handles, easing, bounds, overlap and migration.
-Keyframe tools suite: deep clipboard, group paste, relative offsets,
-group retime, collision and bounds guards.
+## Checks blocked by environment
 
-Vercel deployment configuration suite: PASS
+`npm install --ignore-scripts --no-audit --no-fund --fetch-retries=0 --fetch-timeout=20000` failed because DNS resolution for `registry.npmjs.org` returned `EAI_AGAIN`. Consequently:
 
-Strict isolated core typecheck:
-tsc -p tsconfig.core-audit.json --pretty false  PASS
+- No genuine `package-lock.json` could be generated; none is fabricated.
+- Full dependency-backed `npm run typecheck` cannot complete because Next.js, React, Zod, Node and Lucide packages/types are absent.
+- `npm run build` / `next build` was not successfully executed.
+- No live Chrome/Edge UI interaction, MediaRecorder WebM/MP4 playback, GIF worker browser E2E or full audio-mix playback was verified.
+- No live Groq API call was made with the owner's key.
+- No live Supabase auth/RLS test or Vercel Preview/Production deployment was performed.
 
-Temporary isolated UI typecheck using ambient Next/React stubs: PASS
-Temporary isolated API-route typecheck using ambient Next/Zod/Node stubs: PASS
+## Remaining known product limitations
 
-The v0.4.5 regression cases also verify neutral two-character stance beats, combined guard-and-kick poses, at least three frames per normalized beat, and 96-character ID bounds.
-ZIP archive integrity: PASS
-```
+- Rig remains a 2D line-segment skeleton, not a deformable mesh or 3D rig.
+- Hit/hurt zones are circular diagnostic volumes; there is no full rigid-body/world collision solver.
+- AI scene review analyzes structured storyboard and sampled poses, not rendered pixels/audio.
+- Groq generates planning JSON; it does not generate image frames or video. Canvas/MediaRecorder render the animation.
+- External music/dialogue tracks remain session-only and are not embedded in `.stickforge` project files.
+- MP4 remains codec-dependent; GIF is silent, 480×270, 12 FPS and limited to 10 seconds.
+- No durable background render queue/worker is included; full-film export runs in the visible browser tab.
+- Supabase Cloud Sync requires a separately configured Supabase project and has not been live-tested.
+- Shared access code is a deployment gate, not multi-user identity management or comprehensive abuse/rate limiting.
 
-The syntax pass covers 19 TypeScript/TSX modules plus `next-env.d.ts`. The temporary UI stubs are an approximation for syntax/structural checking only. They do not replace the actual installed Next.js and React declaration packages.
+## Owner-side release gate
 
-## 4. Checks not completed
-
-The following are intentionally **not** marked as passed:
-
-- `npm install` and a dependency-backed whole-app typecheck.
-- `npm run build` / Next.js production build.
-- Running the site in Chrome and Edge and testing pointer interactions, keyboard shortcuts, localStorage migration/recovery and actual playback.
-- Measuring actual WebM duration, frame cadence, decoder compatibility and MediaRecorder behavior in supported browsers.
-- A live Groq request using the project owner's API key and selected account/model permissions.
-- A deployed Vercel build and live environment-variable test.
-
-The source-authoring environment could not complete npm registry access. Run these checks on the owner's Windows machine after downloading the source archive and installing dependencies.
-
-## 5. Known residual risks / architectural limits
-
-- `STICKFORGE_ACCESS_CODE` is one shared secret, not authentication, user identity, project ownership or a durable rate limiter. Do not expose the deployment to multiple untrusted users as a production SaaS without adding durable rate limiting, sessions/authentication, quotas and abuse monitoring.
-- Project persistence is browser `localStorage`; there is no cloud backup, database, import/export or account sync.
-- Animation is a 2D line-segment skeleton with two-bone IK and heuristic beat-to-keyframe compilation. It is not full-body physics, deformable mesh animation or frame-by-frame hand drawing.
-- Collision checks are diagnostics only; they do not infer semantic hits or automatically resolve collisions/knockback.
-- WebM export covers only the active scene, uses browser `MediaRecorder`/Canvas capture and has no audio. Browser timing and codec support must be verified. MP4, GIF and full-film export are not implemented.
-- Qwen 3.8 27B is marked **Preview** on its current Groq model page. Model IDs, model limits and Structured Outputs support can change; recheck provider docs before changing the allowlist.
-- The project has no committed `package-lock.json`; `npm install` will resolve dependency ranges according to the package manifest and registry state. For repeatable deploys, generate and commit a lockfile from the owner's environment after a successful install.
-- `npm run lint` is a TypeScript `--noEmit` alias. ESLint is not configured in this starter.
-
-## 6. Owner-side verification steps
-
-From the extracted project directory on Windows PowerShell:
-
-```powershell
-npm install
-npm test
-npm run typecheck
-npm run build
-npm run dev
-```
-
-Then verify:
-
-1. Load `/` and `GET /api/health`.
-2. Test the demo without Groq configured; verify the expected status/error messages.
-3. Add a valid Groq key and a cryptographically random `STICKFORGE_ACCESS_CODE` of at least 32 characters to `.env.local`.
-4. Generate an 8-second and a 60-second storyboard with each allowed model that is enabled for the Groq account.
-5. Test save → refresh → restore, corrupt-storage recovery, and the oversized-snapshot guard.
-6. Test IK handles, both foot pins, undo/redo, keyframe multi-select, drag retiming and group paste in Chrome/Edge.
-7. Export a scene, then inspect the WebM duration, frame pacing, image dimensions and audio absence.
-8. Deploy to Vercel with `GROQ_API_KEY`, `GROQ_MODEL` and `STICKFORGE_ACCESS_CODE` set in the correct environments. Never commit `.env.local`.
-
-## 7. References checked for provider behavior
-
-- Groq Structured Outputs: https://console.groq.com/docs/structured-outputs
-- Groq Qwen 3.8 27B model page: https://console.groq.com/docs/model/qwen/qwen3.8-27b
-- Groq API reference: https://console.groq.com/docs/api-reference
-
-The source report reflects documentation checked on 2026-12-18. Provider support should be revalidated at the time of future model/API changes.
+1. Run `npm install` on a machine with npm registry access and commit the generated `package-lock.json`.
+2. Run `npm test`, `npm run typecheck`, `npm run build`.
+3. Push to GitHub and confirm CI succeeds.
+4. Deploy a Vercel Preview with server-side `GROQ_API_KEY` and a high-entropy `STICKFORGE_ACCESS_CODE`.
+5. Test health, access-code rejection/acceptance, real generation, 3-pass review and beat/scene regeneration.
+6. Test Chrome and Edge: sprite sheet import/slice/export with non-divisible image sizes, scene editing, `.stickforge` import/export, WebM/conditional MP4, GIF decode, audio sync and full-film duration.
+7. If Cloud Sync is enabled, validate Supabase sign-in and RLS isolation with two separate users.
+8. Promote to Production only after all applicable checks pass.

@@ -1,237 +1,157 @@
 # STICKFORGE AI — Agent Handover / Operating Context
 
-> **Read this file and `TASK.md` before making changes.** This file is the project's source of truth for intent, architecture, decisions, current status, and handover rules. Keep it current when work is completed.
+> **Mandatory handover:** Before changing code, read this file, `README.md`, `TASK.md`, `CHANGELOG.md`, `docs/ARCHITECTURE.md`, `docs/PROJECT_FILE_FORMAT.md`, `docs/SUPABASE_CLOUD_SYNC.md` and `docs/RELEASE_CHECKLIST.md`. Update all affected docs and tests after implementation.
 
-## 1. Project identity
+## 1. Current project state
 
-- **Project name:** STICKFORGE AI
-- **Version baseline:** `0.4.6`
-- **Current milestone:** Full-source audit repair, choreography regression coverage and Vercel function timeout alignment
-- **Created:** 2026-12-18
-- **Owner workflow:** The owner develops locally, pushes the repository to GitHub, and deploys it on Vercel.
-- **Primary language:** Vietnamese for owner-facing documentation is acceptable; technical identifiers and code are English.
-- **AI provider:** Groq API (server-side only).
-- **Primary output:** Original 2D stick-figure action animation.
+- **Project:** STICKFORGE AI
+- **Current version:** `1.1.2`
+- **Status:** Feature-expanded release candidate; owner-side production verification remains.
+- **Previous stable feature milestone:** `1.0.0`
+- **Owner workflow:** Windows local development → GitHub → Vercel.
+- **Primary language:** Vietnamese for owner-facing communication; English technical identifiers are acceptable.
+- **AI provider:** Groq Chat Completions, server-side only.
+- **Optional persistence provider:** Supabase Cloud Sync.
+- **Product:** Original AI-assisted 2D stick-figure animation studio.
+
+**Verification truth:** 24 deterministic regression suites pass; source syntax scan reports 45 TS/TSX modules (including the GIF worker) plus one declaration file with no syntax diagnostics; `npx tsc -p tsconfig.core-audit.json --pretty false` passes strict isolated core typecheck. npm registry timed out, therefore no real `package-lock.json`, dependency-backed full app typecheck, Next.js production build, browser QA, live Groq, live Supabase or live Vercel deployment has been verified. Never describe these as passed without fresh evidence.
 
 ## 2. Original idea and product intent
 
-The owner wants a standalone web application for creating fast, high-quality stick-figure fight animations. The inspiration is the broad animation craft visible in Alan Becker's work, especially readable silhouettes, fast choreography, creative use of the environment, physical reactions, and carefully timed impacts. **Do not clone Alan Becker's characters, scenes, assets, logos, or protected expression.** Build an original visual identity and original stories.
+The owner wants a standalone web application that converts a natural-language idea into original stick-figure action animation. The quality target is fast, readable combat: decisive attacks, dodges, counters, varied combos, clear contact, body recoil, environmental staging, strong silhouettes and synchronized effects/sound. The project may learn general animation principles and broad action-animation craft, but must not copy Alan Becker's protected characters, scenes, logos, assets or distinctive protected expression.
 
-The product should not be merely a prompt generator or a thin wrapper around a video-generation API. It should develop into an actual animation studio with:
+This is not merely a prompt generator or an API wrapper:
+1. Groq plans story, beat choreography and numeric poses.
+2. Local rig/combat systems turn data into editable keyframes and diagnostic collision/contact.
+3. Canvas draws characters and procedural VFX; Web Audio generates SFX and mixes optional imported tracks.
+4. Browser workers/rendering code export WebM, supported MP4 and short GIF previews.
+5. Local project files and optional Supabase Cloud Sync persist projects.
 
-1. An AI director that turns a natural-language idea into a story and shot/scene plan.
-2. A character studio with repeatable character identity, proportions, rigs, skills, items, and effects.
-3. A combat director that choreographs attacks, dodges, blocks, counters, combos, impact, recoil, and environmental interaction.
-4. An animation engine that converts structured instructions into explicit poses, keyframes, motion paths, timing, camera behavior, and effects.
-5. A timeline editor where the owner can inspect and change scenes, beats, timing, and later individual joints/keyframes.
-6. VFX, sound design, scene composition, preview, and reliable video export.
+Groq does not generate pixels/video. The app does not currently call an external AI image/video generator.
 
-The original quality requirement is **fast, decisive, continuous combat with no unwanted slow motion**. Playback should default to real-time 24 FPS. Speed should come from timing, spacing, acceleration, pose design, smear frames, and short impact holds—not from simply speeding up a bad animation.
-
-## 3. Original character canon
-
-The two starter characters are original project assets:
+## 3. Character canon
 
 ### VECTOR
-- Black, minimalist stick-figure silhouette.
-- Cyan V-shaped chest core and cyan wrist/ankle accents.
-- Slim, agile proportions.
-- Combat identity: speed, precision, dodging, parry, short dash, rapid counter-combos.
-- Visual effects: cyan speed streaks, afterimages, precise impact flashes.
+- Minimalist black stick figure, slimmer/athletic.
+- Cyan V-shaped chest core and cyan accents.
+- Speed, precision, dash, dodge, parry and counter-combo identity.
 
 ### RAZE
-- Black stick-figure silhouette, slightly broader than VECTOR.
-- Red-orange chest core and angular red-orange accents.
-- Stronger, heavier stance.
-- Combat identity: pressure, heavy strikes, destructive attacks, powerful knockback.
-- Visual effects: ember trails, red-orange arcs, debris, heavier impact bursts.
+- Minimalist black stick figure, broader/heavier.
+- Red-orange chest core and accents.
+- Pressure, heavy strikes, destructive attacks and knockback identity.
 
-**Continuity invariants:** VECTOR remains cyan and RAZE remains red-orange. Do not swap names, colors, silhouettes, proportions, or fighting identities. Their heads remain simple and featureless unless the owner explicitly changes the design.
+Do not change character identity or original asset direction without explicit owner approval. Featureless round heads and clean silhouettes are intentional.
 
-## 4. Technical architecture (current)
+## 4. Architecture
 
-- **Framework:** Next.js `16.5.3` App Router, React 19.2, TypeScript.
-- **UI:** CSS in `app/globals.css`, Lucide icons.
-- **AI:** Groq Chat Completions API invoked only from `app/api/generate/route.ts`.
-- **AI output:** Strict JSON Schema mode for all currently allowlisted Groq models (GPT-OSS 20B/120B and Qwen 3.8 27B), followed by Zod validation and deterministic duration/beat normalization. Keep model capability rules in `lib/groq-config.ts`.
-- **Animation preview:** Browser Canvas 2D in `components/animation-preview.tsx`.
-- **Editor state:** React state in `components/studio.tsx`.
-- **Local persistence:** `localStorage` (prototype only).
-- **Video capture:** Dedicated offscreen Canvas 2D + `MediaRecorder`; renders every frame of the active scene at 24 FPS and exports WebM (960×540).
-- **Deployment:** Vercel-compatible Next.js server route and frontend. Do not introduce a dependency on local filesystem rendering or persistent server memory without an explicit architecture review.
+- **Framework:** Next.js `16.5.3` App Router, React `19.2.0`, TypeScript.
+- **UI:** `components/studio.tsx`, `components/rig-editor.tsx`, `components/animation-preview.tsx`.
+- **Audio/Sprite/Cloud UI:** `components/audio-timeline.tsx`, `components/sprite-sheet-editor.tsx`, `components/cloud-sync-panel.tsx`.
+- **AI routes:** `app/api/generate/route.ts`, `review-scene/route.ts`, `regenerate-beat/route.ts`, `regenerate-scene/route.ts`.
+- **Cloud routes:** `app/api/cloud/auth/route.ts`, `status/route.ts`, `projects/route.ts`, `projects/[id]/route.ts`.
+- **AI schemas/client:** `lib/ai-scene-schemas.ts`, `lib/server-ai.ts`, `lib/validators.ts`, `lib/groq-config.ts`, `lib/storyboard-normalizer.ts`.
+- **Animation:** `lib/rig-engine.ts`, `rig-geometry.ts`, `animation-toolkit.ts`, `keyframe-tools.ts`.
+- **Combat:** `lib/combat-engine.ts`, `lib/combo-library.ts`, `lib/beat-metadata.ts`.
+- **Quality:** `lib/scene-quality.ts`.
+- **Audio:** `lib/audio-cues.ts`, `lib/audio-engine.ts`.
+- **Projects:** `lib/project-storage.ts`, `project-file.ts`, `scene-tools.ts`.
+- **Sprite slicing:** `lib/sprite-sheet.ts`, `components/sprite-sheet-editor.tsx`.
+- **Cloud server:** `lib/supabase-server.ts`, `supabase/schema.sql`.
+- **GIF worker:** `workers/gif-encoder.worker.ts`, `lib/gif-encoder.ts`, `gif-worker-client.ts`.
+- **Tests:** `scripts/*.cjs`; `npm test` runs 24 deterministic suites.
+- **Deploy:** `.github/workflows/ci.yml`; Vercel serves Next.js and bounded AI proxy routes. Video export stays in the browser.
 
-### Key files
+## 5. AI behavior and invariants
 
-| File | Responsibility |
-|---|---|
-| `app/page.tsx` | Root page |
-| `app/layout.tsx` | App metadata and global CSS |
-| `app/globals.css` | Entire studio appearance and responsive behavior |
-| `app/api/generate/route.ts` | Body-size limit, production access gate, Groq call, model-aware schema mode, Zod validation and normalization |
-| `app/api/health/route.ts` | Exposes safe health/configuration status only |
-| `components/studio.tsx` | Main UI/state, scene/beat editing, keyframe editing, guarded local autosave and deterministic scene WebM export |
-| `components/rig-editor.tsx` | Per-character keyframe list, joint sliders, easing, foot pins and editor toggles |
-| `lib/rig-engine.ts` | Rig pose schema helpers, interpolation, foot-lock evaluation, beat-to-keyframe compiler and defaults |
-| `lib/keyframe-tools.ts` | Pure helpers for deep-copying, pasting and group-retiming rig keyframes |
-| `lib/storyboard-normalizer.ts` | Exact requested duration and non-overlapping beat schedule normalization |
-| `lib/project-storage.ts` | Runtime validation, non-overlap checks, duration/resource bounds and legacy localStorage migration |
-| `lib/beat-timeline.ts` | Free beat slot search and overlap-safe beat retiming |
-| `lib/groq-config.ts` | Groq model allowlist, default and strict Structured Outputs support |
-| `lib/security.ts` | Shared access-code and Groq API-key placeholder validation |
-| `lib/rig-geometry.ts` | Shared joint geometry, two-bone IK, direct manipulation, foot-lock solver and collision diagnostics |
-| `scripts/test-rig-engine.cjs` | Executable checks for compiler, interpolation, migration, IK, foot pins, collisions, keyframe tools and drag handles |
-| `scripts/test-project-storage.cjs` | Legacy/current project format, uniqueness, coordinate and corrupt-data checks |
-| `scripts/test-storyboard-normalizer.cjs` | Total-duration, scene-allocation and non-overlapping beat checks |
-| `scripts/test-beat-timeline.cjs` | Beat timeline boundaries and allocation checks |
-| `scripts/test-security.cjs` | Access-code placeholder and configuration checks |
-| `scripts/test-groq-config.cjs` | Allowed Groq model selection and strict-output capability checks |
-| `scripts/test-source-syntax.cjs` | TypeScript/TSX syntax diagnostics across app, components and libraries |
-| `components/animation-preview.tsx` | Deterministic Canvas 2D skeletal renderer driven by rig keyframes |
-| `lib/types.ts` | Shared storyboard and beat types |
-| `lib/validators.ts` | Zod input/output schemas |
-| `lib/default-storyboard.ts` | Offline demo storyboard |
-| `TASK.md` | Completed / active / next work register |
-| `docs/ARCHITECTURE.md` | Detailed data flow and design constraints |
+### Generation
+One Groq generation call uses a multi-role director prompt. These are prompt roles, not independent autonomous agents. Each beat returns:
+- primary `actor` and `targetActor`;
+- `actionType`, `reaction`, `trajectory`, `contactRatio`, `impact`;
+- VFX and SFX enum cues;
+- `actorPose` and `targetPose`, each with 13 numeric channels: root X/Y, root/head/torso rotations, bilateral upper arms/forearms and thighs/shins.
 
-## 5. Groq API and security rules
+Flow:
+`user brief → authorize → Groq strict JSON → Zod validation → storyboard normalization → AI pose compiler → rig keyframes → Canvas renderer/audio scheduler → browser export`.
 
-- Secret name: `GROQ_API_KEY`.
-- Optional model variable: `GROQ_MODEL`; only model IDs in the API allowlist may be used.
-- Production requires `STICKFORGE_ACCESS_CODE` with at least 16 characters. Use 32+ cryptographically random characters. The API fails closed with HTTP 503 when missing/too short.
-- In local development, the access code is optional; when configured, the client must send it in `x-studio-access-code`.
-- Access-code comparison uses Node `timingSafeEqual` after checking equal byte lengths.
-- Request body is capped at 16 KiB; Groq calls time out after 45 seconds.
-- The current Groq model matrix lists GPT-OSS 20B, GPT-OSS 120B and Qwen 3.8 27B as supporting JSON Schema `strict: true`. All output is still parsed and validated by Zod. Do not add schema keywords outside the currently documented strict subset without verifying them.
-- Generated storyboard is normalized to the exact requested project duration and beat intervals are made non-overlapping before returning to the client.
-- `/api/health` returns configuration booleans and the allowlisted model only; never return secrets.
-- Baseline response headers disable framing, MIME sniffing, camera, microphone and geolocation access.
-- The shared-code gate is a lightweight single shared secret, not user authentication or a durable rate limiter. Do not treat the app as multi-user production software until durable rate limiting, sessions and ownership checks exist.
-- Never expose, log, commit or return secrets. Never put Groq credentials in localStorage or any `NEXT_PUBLIC_` variable.
-- Validate every external input and every model output. Model-generated strings are data; never execute or `eval` them.
+Legacy beats without pose snapshots remain importable using deterministic heuristic fallback. An attack with a target must produce a visible target response unless it is a deliberate miss/no-contact.
 
-## 6. What is already implemented (v0.4.6)
+### Review and regeneration
+- `/api/review-scene` runs three concurrent Groq review perspectives: staging/continuity, combat choreography, timing/pose readability. Partial successes are merged; duplicates are deduplicated; highest severity wins.
+- `/api/regenerate-beat` regenerates one beat and preserves beat ID and exact frame window; previous/next beat context is included.
+- `/api/regenerate-scene` regenerates a whole scene.
+- `lib/scene-quality.ts` checks structured scene data deterministically. This is not vision QA and does not inspect rendered pixels/audio.
 
-See `TASK.md` for the complete acceptance checklist and verification record. `AUDIT_REPORT.md` records the full-source audit scope, fixed findings, tests and residual limitations. The v0.1/v0.2 features remain, plus:
+## 6. Security invariants
 
-- `lib/rig-geometry.ts` is the shared source for world-space joint geometry, direct handle targeting, inverse kinematics and collision diagnostics.
-- The Canvas preview draws handles for root, head, left/right elbow, hand, knee and foot when the user pauses playback and opens the Rig panel with **Edit on canvas** enabled.
-- Dragging a hand or foot solves the matching two-bone arm/leg chain. Dragging an elbow or knee directly changes the proximal segment angle. Root and head handles have dedicated behavior.
-- Two-bone IK uses an analytic law-of-cosines solution and chooses the bend direction closest to the current upper-segment angle to reduce sudden joint flips.
-- `RigKeyframe.footLocks` can store optional world-space `leftFoot` / `rightFoot` anchors. The pose evaluator reapplies active pins after interpolation.
-- Root dragging checks pinned-foot reach and clamps the requested root translation when the leg chain cannot maintain its anchor. This avoids silently sliding planted feet.
-- The collision overlay approximates inter-character contacts using segment/capsule proximity and head-to-limb checks. It is diagnostic only; it does not resolve collisions or generate attacks/knockback.
-- Undo/redo keeps up to 100 project snapshots. Supported shortcuts are Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z and Ctrl/Cmd+Y. Canvas edits and timeline group retiming are grouped into one history transaction.
-- v0.4 adds multi-select, drag-to-retime groups, deep pose clipboard and paste-at-playhead with conflict avoidance.
-- New browser localStorage writes use namespace v3; v2 and v1 namespaces are read as migration fallbacks. Foot-lock fields are optional so legacy keyframes remain valid.
-- v0.4.1 blocks autosave until local project hydration has completed, preventing the initial demo from overwriting an existing project.
-- v0.4.2 stores malformed local project JSON in a `-recovery` key before skipping it; autosave is blocked if a safe recovery backup cannot be made.
-- v0.4.2 treats scene frame totals as the authoritative project duration and rejects non-whole-second totals, overlapping beats, duplicate identities and out-of-range pose data.
-- v0.4.2 rejects common placeholder values for `STICKFORGE_ACCESS_CODE`, trims the Groq key, and caps the supplied access-code header at 512 characters. The v0.4.3 audit follow-up also rejects common Groq API-key placeholders in both the health status and generation route.
-- v0.4.2 centralizes the model allowlist and enables strict Structured Outputs for all currently allowed models, including Qwen 3.8 27B.
-- v0.4.3 rejects non-JSON generation request content types, caps Groq completion output at 8,000 tokens, and prevents autosave from replacing a restorable project with an oversized snapshot.
-- v0.4.4 enforces a 5 MiB UTF-8 byte limit consistently during autosave and project restore; multi-byte text cannot bypass the parser limit.
-- v0.4.4 rejects known Groq API-key placeholders in both `/api/health` and `/api/generate`, so the `.env.example` value is not reported as a configured credential.
-- v0.4.4 fixes the syntax test to parse `.d.ts` files using the TypeScript parser instead of transpiling declarations.
-- v0.4.5 fixes neutral stance/reset/footwork classification and composite guard-kick poses in the beat compiler.
-- v0.4.5 reserves at least three frames per normalized beat and guarantees scene/beat IDs remain within the 96-character schema bound after deduplication.
-- The Groq generation route sets Vercel `maxDuration = 60` seconds against a 45-second upstream timeout; `test:deployment-config` guards this deployment contract.
-- v0.4.6 records the audited release baseline, includes a deployment-config regression suite, and keeps the real Next.js build/browser/provider checks explicitly unverified until run by the owner.
-- `npm run test:syntax` is included in `npm test`; `npm run lint` is a TypeScript no-emit alias, not ESLint.
-- v0.4.1 normalizes all scene durations to the requested project total and packs beat intervals into a valid non-overlapping timeline.
-- v0.4.1 validates local project identities, frame uniqueness, pose ranges and foot-lock coordinates before accepting saved data.
-- v0.4.1 bounds new scene/beat creation and renders active-scene WebM frames directly on an offscreen 960×540 canvas.
-- `npm test` runs eight suites: TypeScript/TSX syntax, rig/keyframes, project storage, storyboard normalization, beat timeline, security configuration, Groq model configuration and Vercel deployment config.
+- `GROQ_API_KEY` must remain server-only. Never use `NEXT_PUBLIC_GROQ_API_KEY`.
+- Production AI routes fail closed without a valid non-placeholder `STICKFORGE_ACCESS_CODE`.
+- Access code is a simple shared deployment gate, not production multi-user auth, durable rate limiting or quotas.
+- Groq requests have bounded JSON bodies, model allowlist, Zod validation, 45-second upstream timeout and route `maxDuration=60`.
+- `/api/health` must not return secrets.
+- Supabase Cloud Sync is optional. Use only `SUPABASE_URL` and `SUPABASE_ANON_KEY`; never add a service-role key. Server uses user access token and RLS policies.
+- Cloud POST/DELETE routes require same-origin checks; auth session cookies are HttpOnly, SameSite Strict and Secure in production. Keep payload limits and project validation.
+- Never log access/refresh tokens, Groq keys, shared code or project private content.
+- Re-check official Groq/Supabase/Next/Vercel docs before changing external contracts or supported models.
 
+## 7. Animation, combat and export constraints
 
-### v0.4 keyframe group editing
+- Logical stage: `960×540`; floor approximately `y=416`; intended playback `24 FPS`.
+- Full film output canvas: `1920×1080`.
+- Max project duration: 60 seconds; project max scenes: 6.
+- Rig is a 2D line-segment skeleton, not deformable mesh or 3D rig.
+- IK is two-bone endpoint solving; foot pins improve contact but there is no full-body dynamics solver.
+- Onion skin, Bezier trajectories, smear overlay, walk/run presets and character proportions are supported.
+- Hit/hurt areas are circular diagnostic volumes with editable radii; contact estimate and knockback pose exist, but no general rigid-body/world collision solver.
+- Combo presets are keyframe/choreography patterns, not a game physics combat runtime.
+- Eight procedural Canvas VFX cues: speed trail, afterimage, impact burst, block sparks, shockwave, dust, energy aura, slash trail.
+- Procedural SFX: whoosh, punch, kick, block, energy, explosion, footstep. Optional music/dialogue tracks are imported per browser session, have independent volume, and are not stored in `.stickforge`.
+- WebM full-film export uses browser MediaRecorder; MP4 is conditional on MediaRecorder codec support. GIF is silent, 480×270, 12 FPS and max 10 sec. Keep tab visible for video export.
+- No persistent background render queue or remote render worker. Do not move long render work into Vercel Functions.
+- Sprite sheet editor accepts PNG/JPEG/WebP/GIF up to 12 MiB, 16,384 px per dimension and 32 MP; slices grids of at most 256 cells with pixel-exact remainder handling, clamps selection, and revokes object URLs. It is not an AI asset generator or full drawing suite.
 
-- `lib/keyframe-tools.ts` is a pure helper module for copying, pasting and retiming rig-keyframe groups.
-- Copy is deep: pose objects and optional foot-lock anchors are cloned, not shared by reference.
-- Paste preserves relative frame offsets and actor identity, assigns new keyframe IDs, and shifts the whole group forward to avoid occupied actor/frame slots. It fails when no valid range remains.
-- Shift-click adds keys to the current multi-selection. Ctrl/Cmd-click removes a selected key. Drag any selected marker to retime the entire selection by a shared delta.
-- Group retime rejects out-of-bounds positions and conflicts with stationary keys. Timeline drag is one undo transaction.
-- `Ctrl/Cmd+C` and `Ctrl/Cmd+V` operate on the in-app keyframe clipboard only while the Rig panel is active. The clipboard is transient page memory and does not interact with the OS clipboard.
+## 8. Project and Cloud Sync contracts
 
-### v0.4.6 audit verification
+- Local autosave uses `lib/project-storage.ts`, with validation, migration, recovery and size bounds.
+- Portable `.stickforge` envelope is documented in `docs/PROJECT_FILE_FORMAT.md`; schema version must be incremented with a migration and tests if project format changes.
+- Scene duplicate regenerates IDs; reorder/delete recalculate duration; final scene cannot be deleted; all participate in Undo/Redo.
+- Cloud table and RLS schema live in `supabase/schema.sql`. User must create Supabase project, apply schema, enable email/password Auth and set `SUPABASE_URL`/`SUPABASE_ANON_KEY`.
+- Cloud API lists project metadata and retrieves payload separately. RLS must remain enabled and tested with two users before public use.
+- Imported external audio assets are not part of project serialization/cloud sync yet.
 
-- `npm test`: passed all eight suites (TypeScript/TSX syntax, rig/keyframes, project storage, storyboard normalization, beat timeline, security configuration, Groq model configuration and Vercel deployment config).
-- `tsc -p tsconfig.core-audit.json --pretty false`: passed strict isolated typecheck for core rig, geometry, keyframe, storage, normalizer, beat timeline, security and Groq configuration modules.
-- Temporary isolated UI typecheck with ambient framework stubs: passed; this is not a replacement for the installed Next.js/React type packages.
-- Full `npm install`, dependency-backed whole-app typecheck, Next.js production build, browser interaction testing, live Groq and Vercel deployment remain **unverified** because npm registry access timed out in the authoring environment. Do not claim these passed.
-- See `AUDIT_REPORT.md` for the detailed scope, corrections and residual risks.
+## 9. Quality process
 
-## 7. Known limitations / do not overstate capabilities
+Before each change:
+1. Read affected code, types, tests and project docs.
+2. Preserve existing behavior and backwards compatibility.
+3. Add/update tests for normal, malformed, boundary, migration and failure cases.
+4. Run `npm test`.
+5. Run `npx tsc -p tsconfig.core-audit.json --pretty false` for isolated core changes.
+6. Run full `npm run typecheck` and `npm run build` when dependencies exist.
+7. Check source syntax and ZIP integrity before release archive.
+8. Update `README.md`, `TASK.md`, this file, `CHANGELOG.md`, `docs/ARCHITECTURE.md` and audit report when relevant.
 
-1. The renderer is a 2D line-segment skeletal rig, not a mesh-deformation, 3D rig or hand-drawn frame-by-frame system. Its IK is an endpoint-based two-bone solver, not a full-body dynamics solver.
-2. Collision diagnostics are approximate and visual only. They do not perform automatic collision response, semantic hit detection, damage or knockback.
-3. WebM export is active-scene-only and browser-based. It renders timeline frames to a dedicated offscreen canvas at 24 FPS, but still depends on MediaRecorder and browser capture behavior.
-4. MP4/GIF export is not implemented. Do not describe WebM export as MP4.
-5. There is no database, authentication, cloud sync, multi-user access, or server-side project persistence.
-6. There is no full audio timeline, music/SFX library, or audio mixing implementation yet.
-7. There is no upload/import workflow for user-created SVG rigs, assets, or animation packs yet.
-8. The included reference sheets are concept images; they are not editable SVG character rigs.
-9. UI labels for future ideas must not imply those features are working. Keep disabled/future features clearly marked.
+Never mark a command as passed unless it was actually executed and succeeded. Distinguish source tests from live API/browser/hosting verification.
 
-## 8. Required development workflow
+## 10. Current v1.1.2 verification
 
-Before coding:
-1. Read `AGENT.md`, `TASK.md`, and `docs/ARCHITECTURE.md`.
-2. Inspect the current source. Do not assume the repository still matches a previous handover note.
-3. Identify the smallest coherent task and its acceptance criteria.
-4. Check current upstream docs when changing Groq model/API behavior, Next.js/Vercel configuration, or browser recording APIs.
+- 24/24 regression suites pass.
+- Source syntax scan: 45 TS/TSX modules (including the GIF worker) + one declaration file, zero syntax diagnostics.
+- Strict isolated core typecheck passes.
+- GIF regression locks the LZW boundary output; a deterministic 64×64 fixture was independently decoded with Pillow and all 4,096 palette indices matched; a 128×128 full-dictionary-reset fixture also matched all 16,384 indices.
+- npm registry timed out; no real package lock or node_modules; full app typecheck/build not verified.
+- No live Groq, Supabase, Chrome/Edge export or Vercel deployment has been run in this environment.
 
-After coding:
-1. Run `npm install` if dependencies changed.
-2. Run `npm run lint` (currently TypeScript no-emit check).
-3. Run `npm run build`.
-4. Test `/`, `/api/health`, and `POST /api/generate` with a configured key when available.
-5. Test the demo without a key; test failure messaging when the key is missing.
-6. Verify the key is not present in client bundles, browser storage, or logs.
-7. Update `TASK.md` and relevant documentation. Record actual test outcomes; never mark untested tasks as complete.
+## 11. Next work after v1.1.2
 
-## 9. Product and animation quality rules
+P1:
+- Polygon/capsule hitbox and per-limb hurtbox editor.
+- Full-body balance, environment collision solver and more complete dynamics.
+- Persist/serialize external audio assets safely, with size/ownership policy.
+- Visual QA against rendered frames and human pose correction workflow.
 
-- 24 FPS is the baseline playback timeline.
-- Default speed profile is Fast / Very Fast; no slow motion by default.
-- Keep anticipations short and impacts readable.
-- Use explicit pose changes, clear motion arcs, body weight, recoil, follow-through, and grounded contact.
-- A punch must visibly connect, miss, or be blocked. Every attack needs a corresponding reaction or a reason it did not connect.
-- Keep spatial continuity: characters must not teleport without an explicit dash/warp action.
-- Use smear frames and motion trails sparingly so silhouettes remain readable.
-- Avoid generic AI-looking morphing, rubber limbs, sliding feet, duplicated body parts, and random transitions.
-- Keep effects subordinate to the action; do not obscure who hit whom.
-- Use original stories, characters, visual assets, effects and sound design.
-
-## 10. Next milestones
-
-### P0 — Complete owner-side v0.4.6 verification
-- Install dependencies, run all regression tests, full-app typecheck and production build.
-- Browser-test local project hydration, v1/v2 migration, scene add bounds, shift multi-select, group drag, clipboard paste and undo/redo.
-- Verify active-scene WebM duration and frame pacing in Chrome/Edge; verify live Groq with the owner's key and production access code.
-
-### P1 — Contact authoring and hit response
-- Add editable hitbox/hurtbox shapes and semantic contact targets.
-- Add optional collision-driven recoil/knockback suggestions; do not force a hit response for every overlap.
-- Add hitbox preview at the current frame and contact-point validation.
-
-### P2 — Animation polish and reusable content
-- Add spline motion paths, tangents and better motion arcs.
-- Add pose library, saved combos and reusable animation presets.
-- Add beat CRUD, scene duplicate/reorder, and manual keyframe clipboard persistence/export.
-- Add camera, VFX and audio tracks.
-
-### P3 — Production pipeline
-- Add project JSON export/import before cloud persistence.
-- Add deterministic full-story preview and whole-project export; evaluate browser WebCodecs or a controlled render worker for MP4.
-- Add reusable character rig templates, asset upload and environment interaction.
-
-## 11. Versioning and handover
-
-- Canonical root documents are `README.md`, `AGENT.md`, and `TASK.md`. Do not create case-only duplicate variants (`readme.md`, `agent.md`, `task.md`): the owner develops on Windows, where case-insensitive filesystems can treat them as the same path.
-
-- Keep versioning incremental; current release is `0.4.6`.
-- Use small, descriptive commits (e.g. `feat: add keyframe rig`, `fix: validate beat timing`).
-- When a feature is partly implemented, label it `IN PROGRESS` in `TASK.md` and state what remains.
-- Do not delete existing project history, requirements, character canon, or security constraints without owner approval.
-- Every handover must state: current version, current milestone, completed work, known bugs/limitations, next tasks, and exact verification results.
-- v0.4.6 verification: `npm test` passed eight suites; strict isolated core typecheck passed; temporary UI typecheck with ambient stubs passed. Full dependency install, actual Next.js build, browser interactions, live Groq and Vercel deployment remain unverified because npm registry access timed out. See `TASK.md` and `AUDIT_REPORT.md` for exact records.
+P2:
+- Remote background render worker/queue with durable jobs, retries and resumable chunks (requires separate compute hosting/storage; not Vercel serverless).
+- WebCodecs muxing for consistent MP4.
+- Full character drawing/mesh rig and editable particle/sprite authoring.
+- Cloud media asset storage, quotas and multi-user collaboration after privacy/cost design.

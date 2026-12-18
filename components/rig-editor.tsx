@@ -4,6 +4,7 @@ import { ClipboardPaste, Copy, CopyPlus, Eye, EyeOff, Footprints, KeyRound, Mous
 import type { CSSProperties } from "react";
 import type { CharacterId, FootLocks, RigKeyframe, RigPose } from "@/lib/types";
 import { RIG_JOINTS } from "@/lib/rig-engine";
+import type { PosePresetId } from "@/lib/animation-toolkit";
 
 interface RigEditorProps {
   actor: CharacterId;
@@ -21,6 +22,9 @@ interface RigEditorProps {
   onUpdatePose: (key: keyof RigPose, value: number) => void;
   onUpdateFrame: (frame: number) => void;
   onUpdateEasing: (easing: RigKeyframe["easing"]) => void;
+  onApplyPosePreset: (preset: PosePresetId) => void;
+  onApplyWalkCycle: (mode: "walk" | "run") => void;
+  onSetMotionCurve: (style: "linear" | "arc" | "dash" | "settle") => void;
   onRebuild: () => void;
   showMotionPaths: boolean;
   onToggleMotionPaths: () => void;
@@ -35,7 +39,7 @@ interface RigEditorProps {
 export function RigEditor({
   actor, onActorChange, frame, keyframes, selectedKeyframe, selectedKeyframeIds, clipboardCount,
   onCopySelection, onPasteAtPlayhead, onSelectKeyframe,
-  onAddKeyframe, onDeleteKeyframe, onUpdatePose, onUpdateFrame, onUpdateEasing,
+  onAddKeyframe, onDeleteKeyframe, onUpdatePose, onUpdateFrame, onUpdateEasing, onApplyPosePreset, onApplyWalkCycle, onSetMotionCurve,
   onRebuild, showMotionPaths, onToggleMotionPaths, footLocks, onToggleFootLock, directManipulation, onToggleDirectManipulation, showCollisions, onToggleCollisions
 }: RigEditorProps) {
   const actorFrames = keyframes.filter((keyframe) => keyframe.actor === actor).sort((a, b) => a.frame - b.frame);
@@ -118,6 +122,22 @@ export function RigEditor({
             </div>
           </div>
 
+          <div className="rig-slider-heading"><strong>POSE LIBRARY</strong><span>Apply editable starting poses</span></div>
+          <div className="pose-preset-grid">
+            {(["guard", "punch", "high-kick", "crouch", "airborne", "recoil"] as PosePresetId[]).map((preset) => <button key={preset} onClick={() => onApplyPosePreset(preset)}>{preset.replace("-", " ")}</button>)}
+          </div>
+          <div className="rig-action-row">
+            <button className="rig-action" onClick={() => onApplyWalkCycle("walk")}>Insert walk cycle</button>
+            <button className="rig-action" onClick={() => onApplyWalkCycle("run")}>Insert run cycle</button>
+          </div>
+          <div className="field-group rig-motion-curve">
+            <label className="field-label" htmlFor="rig-motion-curve">ROOT PATH TO THIS KEY</label>
+            <select id="rig-motion-curve" className="select-field" value={selectedKeyframe.motionCurve?.type === "bezier" ? "bezier" : "linear"} onChange={(event) => onSetMotionCurve(event.target.value === "linear" ? "linear" : "arc")}>
+              <option value="linear">Linear</option>
+              <option value="bezier">Cubic Bezier arc</option>
+            </select>
+            {selectedKeyframe.motionCurve ? <div className="rig-curve-presets"><button onClick={() => onSetMotionCurve("arc")}>Arc</button><button onClick={() => onSetMotionCurve("dash")}>Dash</button><button onClick={() => onSetMotionCurve("settle")}>Settle</button></div> : null}
+          </div>
           <div className="rig-slider-heading"><strong>ROOT & BODY</strong><span>Position / rotation</span></div>
           <div className="rig-slider-list">
             {RIG_JOINTS.slice(0, 5).map((joint) => (
@@ -153,7 +173,7 @@ export function RigEditor({
           <button className="rig-action reset" onClick={onRebuild}><RotateCcw size={13} /> Rebuild rig keys from beats</button>
         </>
       ) : (
-        <p className="empty-hint">Chưa có keyframe cho nhân vật này. Hãy thêm keyframe ở frame hiện tại.</p>
+        <p className="empty-hint">Chưa chọn keyframe. Chọn một marker trong danh sách hoặc thêm keyframe tại frame hiện tại.</p>
       )}
     </div>
   );

@@ -1,4 +1,4 @@
-import type { CharacterId, FootLocks, RigHandleId, RigPose } from "@/lib/types";
+import type { CharacterId, CharacterProportions, CharacterProportionSet, FootLocks, RigHandleId, RigPose } from "@/lib/types";
 
 export interface Vec2 { x: number; y: number }
 export interface RigGeometry {
@@ -14,11 +14,28 @@ const ARM_UPPER = 41;
 const ARM_LOWER = 34;
 const LEG_UPPER = 44;
 const LEG_LOWER = 44;
+export const DEFAULT_CHARACTER_PROPORTIONS: CharacterProportionSet = {
+  vector: { headScale: 1, torsoScale: 1, armScale: 0.94, legScale: 1, limbScale: 0.92 },
+  raze: { headScale: 1.04, torsoScale: 1.10, armScale: 1.12, legScale: 1.08, limbScale: 1.12 }
+};
+export function normalizeCharacterProportions(value?: Partial<CharacterProportions>, actor: CharacterId = "vector"): CharacterProportions {
+  const fallback = DEFAULT_CHARACTER_PROPORTIONS[actor];
+  const clampScale = (input: unknown, base: number) => typeof input === "number" && Number.isFinite(input) ? Math.max(0.65, Math.min(1.45, input)) : base;
+  return {
+    headScale: clampScale(value?.headScale, fallback.headScale),
+    torsoScale: clampScale(value?.torsoScale, fallback.torsoScale),
+    armScale: clampScale(value?.armScale, fallback.armScale),
+    legScale: clampScale(value?.legScale, fallback.legScale),
+    limbScale: clampScale(value?.limbScale, fallback.limbScale)
+  };
+}
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
 const add = (a: Vec2, b: Vec2): Vec2 => ({ x: a.x + b.x, y: a.y + b.y });
 const sub = (a: Vec2, b: Vec2): Vec2 => ({ x: a.x - b.x, y: a.y - b.y });
 const mul = (a: Vec2, k: number): Vec2 => ({ x: a.x * k, y: a.y * k });
 const length = (a: Vec2) => Math.hypot(a.x, a.y);
+const isFiniteVec2 = (point: Vec2): boolean => Number.isFinite(point.x) && Number.isFinite(point.y);
+const isFiniteRigPose = (pose: RigPose): boolean => Object.values(pose).every((value) => Number.isFinite(value));
 
 function rotate(point: Vec2, degrees: number): Vec2 {
   const angle = degrees * DEG;
@@ -35,24 +52,25 @@ function rigPoint(origin: Vec2, angleDegrees: number, segmentLength: number, fac
   return add(origin, rotate(local, rotation));
 }
 
-export function getRigGeometry(pose: RigPose, actor: CharacterId): RigGeometry {
+export function getRigGeometry(pose: RigPose, actor: CharacterId, proportions?: CharacterProportions): RigGeometry {
+  const dimensions = normalizeCharacterProportions(proportions, actor);
   const facing = actor === "vector" ? 1 : -1;
   const root = { x: pose.rootX, y: pose.rootY };
-  const hip = transformLocal(root, { x: 0, y: -86 }, facing, pose.rootRotation);
-  const shoulderBase = transformLocal(root, { x: 0, y: -139 }, facing, pose.rootRotation);
-  const headBase = transformLocal(root, { x: 0, y: -181 }, facing, pose.rootRotation);
+  const hip = transformLocal(root, { x: 0, y: -86 * dimensions.torsoScale }, facing, pose.rootRotation);
+  const shoulderBase = transformLocal(root, { x: 0, y: -(86 + 53 * dimensions.torsoScale) }, facing, pose.rootRotation);
+  const headBase = transformLocal(root, { x: 0, y: -(86 + 53 * dimensions.torsoScale + 42 * dimensions.headScale) }, facing, pose.rootRotation);
   const shoulder = add(hip, rotate(sub(shoulderBase, hip), pose.torsoRotation));
   const headNeck = add(hip, rotate(sub(headBase, hip), pose.torsoRotation));
   const head = add(shoulder, rotate(sub(headNeck, shoulder), pose.headRotation));
   const upperBodyRotation = pose.rootRotation + pose.torsoRotation;
-  const leftElbow = rigPoint(shoulder, pose.leftUpperArm, actor === "vector" ? 39 : 43, facing, upperBodyRotation);
-  const rightElbow = rigPoint(shoulder, pose.rightUpperArm, actor === "vector" ? 39 : 43, facing, upperBodyRotation);
-  const leftHand = rigPoint(leftElbow, pose.leftForearm, ARM_LOWER, facing, upperBodyRotation);
-  const rightHand = rigPoint(rightElbow, pose.rightForearm, ARM_LOWER, facing, upperBodyRotation);
-  const leftKnee = rigPoint(hip, pose.leftThigh, LEG_UPPER, facing, pose.rootRotation);
-  const rightKnee = rigPoint(hip, pose.rightThigh, LEG_UPPER, facing, pose.rootRotation);
-  const leftFoot = rigPoint(leftKnee, pose.leftShin, LEG_LOWER, facing, pose.rootRotation);
-  const rightFoot = rigPoint(rightKnee, pose.rightShin, LEG_LOWER, facing, pose.rootRotation);
+  const leftElbow = rigPoint(shoulder, pose.leftUpperArm, (actor === "vector" ? 39 : 43) * dimensions.armScale, facing, upperBodyRotation);
+  const rightElbow = rigPoint(shoulder, pose.rightUpperArm, (actor === "vector" ? 39 : 43) * dimensions.armScale, facing, upperBodyRotation);
+  const leftHand = rigPoint(leftElbow, pose.leftForearm, ARM_LOWER * dimensions.armScale, facing, upperBodyRotation);
+  const rightHand = rigPoint(rightElbow, pose.rightForearm, ARM_LOWER * dimensions.armScale, facing, upperBodyRotation);
+  const leftKnee = rigPoint(hip, pose.leftThigh, LEG_UPPER * dimensions.legScale, facing, pose.rootRotation);
+  const rightKnee = rigPoint(hip, pose.rightThigh, LEG_UPPER * dimensions.legScale, facing, pose.rootRotation);
+  const leftFoot = rigPoint(leftKnee, pose.leftShin, LEG_LOWER * dimensions.legScale, facing, pose.rootRotation);
+  const rightFoot = rigPoint(rightKnee, pose.rightShin, LEG_LOWER * dimensions.legScale, facing, pose.rootRotation);
   return { root, hip, shoulder, head, leftElbow, leftHand, rightElbow, rightHand, leftKnee, leftFoot, rightKnee, rightFoot };
 }
 
@@ -62,6 +80,12 @@ function circularDifference(a: number, b: number): number {
 
 /** Solve a two-segment chain using absolute segment angles in the rig's local frame. */
 export function solveTwoBoneAngles(origin: Vec2, target: Vec2, upperLength: number, lowerLength: number, facing: number, rotation: number, preferredUpper: number): [number, number] {
+  if (!isFiniteVec2(origin) || !isFiniteVec2(target)
+    || !Number.isFinite(upperLength) || upperLength <= 0
+    || !Number.isFinite(lowerLength) || lowerLength <= 0
+    || !Number.isFinite(facing) || !Number.isFinite(rotation)) {
+    return [clamp(Number.isFinite(preferredUpper) ? preferredUpper : 0, -170, 170), 0];
+  }
   const local = rotate(sub(target, origin), -rotation);
   local.x *= facing;
   const rawDistance = length(local);
@@ -85,35 +109,43 @@ export function solveTwoBoneAngles(origin: Vec2, target: Vec2, upperLength: numb
   return [clamp(best?.upper ?? preferredUpper, -170, 170), clamp(best?.lower ?? 0, -170, 170)];
 }
 
-export function solveArmToTarget(pose: RigPose, actor: CharacterId, side: "left" | "right", target: Vec2): RigPose {
-  const geometry = getRigGeometry(pose, actor);
+export function solveArmToTarget(pose: RigPose, actor: CharacterId, side: "left" | "right", target: Vec2, proportions?: CharacterProportions): RigPose {
+  if (!isFiniteRigPose(pose) || !isFiniteVec2(target)) return { ...pose };
+  const dimensions = normalizeCharacterProportions(proportions, actor);
+  const geometry = getRigGeometry(pose, actor, dimensions);
   const facing = actor === "vector" ? 1 : -1;
   const upperKey = side === "left" ? "leftUpperArm" : "rightUpperArm";
   const lowerKey = side === "left" ? "leftForearm" : "rightForearm";
-  const lengths = [actor === "vector" ? 39 : 43, ARM_LOWER] as const;
+  const lengths = [(actor === "vector" ? 39 : 43) * dimensions.armScale, ARM_LOWER * dimensions.armScale] as const;
   const [upper, lower] = solveTwoBoneAngles(geometry.shoulder, target, lengths[0], lengths[1], facing, pose.rootRotation + pose.torsoRotation, pose[upperKey]);
-  return { ...pose, [upperKey]: upper, [lowerKey]: lower };
+  // Match the rig editor's arm sliders; the generic solver itself allows a wider range.
+  return { ...pose, [upperKey]: clamp(upper, -160, 160), [lowerKey]: clamp(lower, -160, 160) };
 }
 
-export function solveLegToTarget(pose: RigPose, actor: CharacterId, side: "left" | "right", target: Vec2): RigPose {
-  const geometry = getRigGeometry(pose, actor);
+export function solveLegToTarget(pose: RigPose, actor: CharacterId, side: "left" | "right", target: Vec2, proportions?: CharacterProportions): RigPose {
+  if (!isFiniteRigPose(pose) || !isFiniteVec2(target)) return { ...pose };
+  const dimensions = normalizeCharacterProportions(proportions, actor);
+  const geometry = getRigGeometry(pose, actor, dimensions);
   const facing = actor === "vector" ? 1 : -1;
   const upperKey = side === "left" ? "leftThigh" : "rightThigh";
   const lowerKey = side === "left" ? "leftShin" : "rightShin";
-  const [upper, lower] = solveTwoBoneAngles(geometry.hip, target, LEG_UPPER, LEG_LOWER, facing, pose.rootRotation, pose[upperKey]);
-  return { ...pose, [upperKey]: upper, [lowerKey]: lower };
+  const [upper, lower] = solveTwoBoneAngles(geometry.hip, target, LEG_UPPER * dimensions.legScale, LEG_LOWER * dimensions.legScale, facing, pose.rootRotation, pose[upperKey]);
+  // Match the rig editor's leg sliders so IK cannot create an uneditable pose.
+  return { ...pose, [upperKey]: clamp(upper, -150, 150), [lowerKey]: clamp(lower, -150, 150) };
 }
 
-export function applyFootLocks(pose: RigPose, actor: CharacterId, locks?: FootLocks): RigPose {
+export function applyFootLocks(pose: RigPose, actor: CharacterId, locks?: FootLocks, proportions?: CharacterProportions): RigPose {
   if (!locks) return pose;
   let next = pose;
-  if (locks.leftFoot) next = solveLegToTarget(next, actor, "left", locks.leftFoot);
-  if (locks.rightFoot) next = solveLegToTarget(next, actor, "right", locks.rightFoot);
+  if (locks.leftFoot && isFiniteVec2(locks.leftFoot)) next = solveLegToTarget(next, actor, "left", locks.leftFoot, proportions);
+  if (locks.rightFoot && isFiniteVec2(locks.rightFoot)) next = solveLegToTarget(next, actor, "right", locks.rightFoot, proportions);
   return next;
 }
 
-export function moveRigHandle(pose: RigPose, actor: CharacterId, handle: RigHandleId, target: Vec2, locks?: FootLocks): RigPose {
-  const geometry = getRigGeometry(pose, actor);
+export function moveRigHandle(pose: RigPose, actor: CharacterId, handle: RigHandleId, target: Vec2, locks?: FootLocks, proportions?: CharacterProportions): RigPose {
+  if (!isFiniteRigPose(pose) || !isFiniteVec2(target)) return { ...pose };
+  const dimensions = normalizeCharacterProportions(proportions, actor);
+  const geometry = getRigGeometry(pose, actor, dimensions);
   let next = { ...pose };
   if (handle === "root") {
     const requested = { ...next, rootX: clamp(target.x, 80, 880), rootY: clamp(target.y, 250, 460) };
@@ -122,10 +154,10 @@ export function moveRigHandle(pose: RigPose, actor: CharacterId, handle: RigHand
       const delta = { x: requested.rootX - origin.x, y: requested.rootY - origin.y };
       const isReachable = (progress: number) => {
         const candidate = { ...pose, rootX: origin.x + delta.x * progress, rootY: origin.y + delta.y * progress };
-        const hip = getRigGeometry(candidate, actor).hip;
+        const hip = getRigGeometry(candidate, actor, dimensions).hip;
         return ([locks.leftFoot, locks.rightFoot].filter(Boolean) as Vec2[]).every((anchor) => {
           const distance = length(sub(anchor, hip));
-          return distance >= Math.abs(LEG_UPPER - LEG_LOWER) + 0.01 && distance <= LEG_UPPER + LEG_LOWER - 0.01;
+          return distance >= Math.abs(LEG_UPPER * dimensions.legScale - LEG_LOWER * dimensions.legScale) + 0.01 && distance <= LEG_UPPER * dimensions.legScale + LEG_LOWER * dimensions.legScale - 0.01;
         });
       };
       if (!isReachable(1)) {
@@ -139,7 +171,7 @@ export function moveRigHandle(pose: RigPose, actor: CharacterId, handle: RigHand
         requested.rootY = origin.y + delta.y * low;
       }
     }
-    return applyFootLocks(requested, actor, locks);
+    return applyFootLocks(requested, actor, locks, dimensions);
   }
   if (handle === "head") {
     const neck = geometry.shoulder;
@@ -148,7 +180,7 @@ export function moveRigHandle(pose: RigPose, actor: CharacterId, handle: RigHand
     const desired = Math.atan2(headVector.y, headVector.x) / DEG;
     const baseline = Math.atan2(baseVector.y, baseVector.x) / DEG;
     next.headRotation = clamp(pose.headRotation + (desired - baseline), -90, 90);
-    return applyFootLocks(next, actor, locks);
+    return applyFootLocks(next, actor, locks, dimensions);
   }
   if (handle === "leftElbow" || handle === "rightElbow") {
     const side = handle.startsWith("left") ? "left" : "right";
@@ -156,10 +188,10 @@ export function moveRigHandle(pose: RigPose, actor: CharacterId, handle: RigHand
     const facing = actor === "vector" ? 1 : -1;
     const delta = rotate(sub(target, geometry.shoulder), -(pose.rootRotation + pose.torsoRotation));
     next[upperKey] = clamp(Math.atan2(delta.x * facing, delta.y) / DEG, -160, 160);
-    return applyFootLocks(next, actor, locks);
+    return applyFootLocks(next, actor, locks, dimensions);
   }
   if (handle === "leftHand" || handle === "rightHand") {
-    return applyFootLocks(solveArmToTarget(next, actor, handle.startsWith("left") ? "left" : "right", target), actor, locks);
+    return applyFootLocks(solveArmToTarget(next, actor, handle.startsWith("left") ? "left" : "right", target, dimensions), actor, locks, dimensions);
   }
   if (handle === "leftKnee" || handle === "rightKnee") {
     const side = handle.startsWith("left") ? "left" : "right";
@@ -167,10 +199,10 @@ export function moveRigHandle(pose: RigPose, actor: CharacterId, handle: RigHand
     const facing = actor === "vector" ? 1 : -1;
     const delta = rotate(sub(target, geometry.hip), -pose.rootRotation);
     next[upperKey] = clamp(Math.atan2(delta.x * facing, delta.y) / DEG, -150, 150);
-    return applyFootLocks(next, actor, locks);
+    return applyFootLocks(next, actor, locks, dimensions);
   }
   if (handle === "leftFoot" || handle === "rightFoot") {
-    return applyFootLocks(solveLegToTarget(next, actor, handle.startsWith("left") ? "left" : "right", target), actor, locks);
+    return applyFootLocks(solveLegToTarget(next, actor, handle.startsWith("left") ? "left" : "right", target, dimensions), actor, locks, dimensions);
   }
   return next;
 }
@@ -219,9 +251,9 @@ function closestPointsOnSegments(p1: Vec2, q1: Vec2, p2: Vec2, q2: Vec2): [Vec2,
   return candidates[0];
 }
 
-export function detectRigCollisions(vectorPose: RigPose, razePose: RigPose): RigCollision[] {
-  const vectorSegments = rigSegments(getRigGeometry(vectorPose, "vector"));
-  const razeSegments = rigSegments(getRigGeometry(razePose, "raze"));
+export function detectRigCollisions(vectorPose: RigPose, razePose: RigPose, proportions?: CharacterProportionSet): RigCollision[] {
+  const vectorSegments = rigSegments(getRigGeometry(vectorPose, "vector", proportions?.vector));
+  const razeSegments = rigSegments(getRigGeometry(razePose, "raze", proportions?.raze));
   const collisions: RigCollision[] = [];
   for (const first of vectorSegments) {
     for (const second of razeSegments) {
@@ -238,8 +270,8 @@ export function detectRigCollisions(vectorPose: RigPose, razePose: RigPose): Rig
       }
     }
   }
-  const vectorHead = getRigGeometry(vectorPose, "vector").head;
-  const razeHead = getRigGeometry(razePose, "raze").head;
+  const vectorHead = getRigGeometry(vectorPose, "vector", proportions?.vector).head;
+  const razeHead = getRigGeometry(razePose, "raze", proportions?.raze).head;
   const headDistance = length(sub(vectorHead, razeHead));
   if (headDistance <= 44) {
     collisions.push({ id: "head:head", point: mul(add(vectorHead, razeHead), 0.5), distance: headDistance, segments: ["vectorHead", "razeHead"] });
@@ -257,6 +289,7 @@ export function detectRigCollisions(vectorPose: RigPose, razePose: RigPose): Rig
 }
 
 export function nearestRigHandle(geometry: RigGeometry, point: Vec2, maxDistance = 20): { handle: RigHandleId; distance: number } | null {
+  if (!isFiniteVec2(point) || !Number.isFinite(maxDistance) || maxDistance < 0) return null;
   const handles: Array<[RigHandleId, Vec2]> = [
     ["root", geometry.root], ["head", geometry.head],
     ["leftElbow", geometry.leftElbow], ["leftHand", geometry.leftHand],

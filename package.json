@@ -1,37 +1,55 @@
 {
   "name": "stickforge-ai",
-  "version": "0.4.6",
+  "version": "1.1.2",
   "private": true,
+  "packageManager": "npm@10.9.2",
+  "engines": {
+    "node": ">=20.9.0"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
     "lint": "npm run typecheck",
     "typecheck": "tsc --noEmit",
+    "check": "npm run test && npm run typecheck && npm run build",
+    "test": "npm run test:syntax && npm run test:rig && npm run test:project && npm run test:storyboard && npm run test:beats && npm run test:metadata && npm run test:audio && npm run test:security && npm run test:groq-config && npm run test:generation-contract && npm run test:deployment-config && npm run test:vfx && npm run test:project-file && npm run test:scenes && npm run test:advanced-toolkit && npm run test:combat-engine && npm run test:combo-library && npm run test:gif-encoder && npm run test:proportions && npm run test:audio-engine && npm run test:ai-review && npm run test:cloud-sync && npm run test:scene-quality && npm run test:sprite-sheet",
+    "test:syntax": "node scripts/test-source-syntax.cjs",
     "test:rig": "node scripts/test-rig-engine.cjs",
     "test:project": "node scripts/test-project-storage.cjs",
     "test:storyboard": "node scripts/test-storyboard-normalizer.cjs",
-    "test": "npm run test:syntax && npm run test:rig && npm run test:project && npm run test:storyboard && npm run test:beats && npm run test:security && npm run test:groq-config && npm run test:deployment-config",
-    "test:syntax": "node scripts/test-source-syntax.cjs",
     "test:beats": "node scripts/test-beat-timeline.cjs",
+    "test:audio": "node scripts/test-audio-cues.cjs",
     "test:security": "node scripts/test-security.cjs",
     "test:groq-config": "node scripts/test-groq-config.cjs",
-    "test:deployment-config": "node scripts/test-deployment-config.cjs"
+    "test:deployment-config": "node scripts/test-deployment-config.cjs",
+    "test:metadata": "node scripts/test-beat-metadata.cjs",
+    "test:generation-contract": "node scripts/test-generation-contract.cjs",
+    "test:vfx": "node scripts/test-vfx-renderer.cjs",
+    "test:project-file": "node scripts/test-project-file.cjs",
+    "test:scenes": "node scripts/test-scene-tools.cjs",
+    "test:advanced-toolkit": "node scripts/test-advanced-toolkit.cjs",
+    "test:combat-engine": "node scripts/test-combat-engine.cjs",
+    "test:combo-library": "node scripts/test-combo-library.cjs",
+    "test:gif-encoder": "node scripts/test-gif-encoder.cjs",
+    "test:proportions": "node scripts/test-character-proportions.cjs",
+    "test:audio-engine": "node scripts/test-audio-engine.cjs",
+    "test:ai-review": "node scripts/test-ai-review-passes.cjs",
+    "test:cloud-sync": "node scripts/test-cloud-sync.cjs",
+    "test:scene-quality": "node scripts/test-scene-quality.cjs",
+    "test:sprite-sheet": "node scripts/test-sprite-sheet.cjs"
   },
   "dependencies": {
     "lucide-react": "1.92.0",
     "next": "16.5.3",
-    "react": "^19.2.0",
-    "react-dom": "^19.2.0",
-    "zod": "^3.24.1"
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "zod": "3.24.1"
   },
   "devDependencies": {
-    "@types/node": "^22.10.2",
-    "@types/react": "^19.2.0",
-    "@types/react-dom": "^19.2.0",
-    "typescript": "^5.7.2"
-  },
-  "engines": {
-    "node": ">=20.9.0"
+    "@types/node": "22.10.2",
+    "@types/react": "19.2.0",
+    "@types/react-dom": "19.2.0",
+    "typescript": "5.7.2"
   }
 }

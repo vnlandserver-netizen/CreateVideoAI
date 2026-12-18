@@ -4,7 +4,7 @@ const path = require("node:path");
 const ts = require("typescript");
 
 const root = path.join(__dirname, "..");
-const sourceRoots = ["app", "components", "lib"];
+const sourceRoots = ["app", "components", "lib", "workers"];
 const extraSourceFiles = ["next.config.ts"];
 const declarationFiles = ["next-env.d.ts"];
 const files = [];
@@ -56,4 +56,5 @@ for (const file of declarations) {
 
 assert.equal(files.length + declarations.length > 0, true, "source files should be discovered");
 assert.deepEqual(failures, [], failures.join("\n"));
-console.log(`Source syntax tests passed (${files.length} TypeScript/TSX modules and ${declarations.length} declaration files; zero syntax diagnostics).`);
+const declarationLabel = declarations.length === 1 ? "declaration file" : "declaration files";
+console.log(`Source syntax tests passed (${files.length} TypeScript/TSX modules and ${declarations.length} ${declarationLabel}; zero syntax diagnostics).`);
