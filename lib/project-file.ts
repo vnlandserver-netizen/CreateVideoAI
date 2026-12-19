@@ -24,7 +24,7 @@ function utf8Size(value: string): number {
   return new TextEncoder().encode(value).byteLength;
 }
 
-export function serializeProjectFile(project: SavedProject, appVersion = "1.1.6", exportedAt = new Date().toISOString()): string | null {
+export function serializeProjectFile(project: SavedProject, appVersion = "1.4.2", exportedAt = new Date().toISOString()): string | null {
   const normalized = parseSavedProject(JSON.stringify(project));
   if (!normalized || !Number.isFinite(Date.parse(exportedAt))) return null;
 

@@ -4,7 +4,7 @@ import { normalizeBeatMetadata } from "@/lib/beat-metadata";
 export interface SceneQualityIssue {
   severity: "critical" | "major" | "minor" | "info";
   beatId: string;
-  category: "continuity" | "timing" | "choreography" | "pose" | "contact" | "variety" | "audio-vfx";
+  category: "continuity" | "timing" | "choreography" | "pose" | "contact" | "variety" | "audio-vfx" | "camera" | "environment";
   problem: string;
   recommendation: string;
 }
@@ -27,10 +27,31 @@ export function analyzeSceneQuality(scene: AnimationScene): SceneQualityReport {
   // enriched metadata. Analyze the same normalized beat contract used by the
   // compiler/audio engine so QA does not report false missing-target issues.
   const beats = scene.beats.map((beat) => normalizeBeatMetadata(beat)).sort((a, b) => a.startFrame - b.startFrame);
+  const props = scene.environmentProps ?? [];
+  const propIds = new Set(props.map((prop) => prop.id));
+  const cameraKeys = [...(scene.cameraKeyframes ?? [])].sort((a, b) => a.frame - b.frame);
   let passed = 0;
   let total = 0;
   const addIssue = (issue: SceneQualityIssue) => issues.push(issue);
   const check = (condition: boolean, issue?: SceneQualityIssue) => { total += 1; if (condition) passed += 1; else if (issue) addIssue(issue); };
+
+  if (scene.cameraKeyframes !== undefined) {
+    check(cameraKeys.length >= 2, cameraKeys.length < 2 ? { severity: "major", beatId: "camera", category: "camera", problem: "The scene has fewer than two camera keyframes.", recommendation: "Add an establishing camera key and at least one motivated reframe." } : undefined);
+    check(new Set(cameraKeys.map((key) => key.frame)).size === cameraKeys.length, new Set(cameraKeys.map((key) => key.frame)).size !== cameraKeys.length ? { severity: "major", beatId: "camera", category: "camera", problem: "Multiple camera keys occupy the same frame.", recommendation: "Use unique frame positions so camera interpolation is deterministic." } : undefined);
+    const spansRenderedFrames = cameraKeys.length >= 2 && cameraKeys[0].frame === 0 && cameraKeys[cameraKeys.length - 1].frame === scene.durationFrames - 1;
+    check(spansRenderedFrames, !spansRenderedFrames ? { severity: "major", beatId: "camera", category: "camera", problem: "The camera plan does not cover both the first and final rendered frames.", recommendation: "Place an establishing key at frame 0 and a final framing key at durationFrames - 1." } : undefined);
+    for (let index = 1; index < cameraKeys.length; index += 1) {
+      const previous = cameraKeys[index - 1]; const current = cameraKeys[index];
+      const panDistance = Math.hypot(current.x - previous.x, current.y - previous.y);
+      const zoomDelta = Math.abs(current.zoom - previous.zoom);
+      check(panDistance <= 560 && zoomDelta <= 0.95, panDistance > 560 || zoomDelta > 0.95 ? { severity: "major", beatId: "camera", category: "camera", problem: `Camera transition from frame ${previous.frame} to ${current.frame} is too abrupt.`, recommendation: "Add an intermediate key or reduce the pan/zoom change; reserve whip-pan for a motivated transition." } : undefined);
+    }
+    const expectedShotZoom: Record<string, number> = { "extreme-wide": 0.72, wide: 1, medium: 1.18, "close-up": 1.48, "extreme-close-up": 1.82 };
+    for (const cameraKey of cameraKeys) {
+      const shotMismatch = Math.abs(cameraKey.zoom - expectedShotZoom[cameraKey.shot]) > 0.42;
+      check(!shotMismatch, shotMismatch ? { severity: "minor", beatId: "camera", category: "camera", problem: `The ${cameraKey.shot} shot at frame ${cameraKey.frame} does not match its authored zoom.`, recommendation: "Align zoom with the selected shot size, or choose a different shot label so the framing metadata matches the rendered image." } : undefined);
+    }
+  }
 
   for (let index = 0; index < beats.length; index += 1) {
     const beat = beats[index];
@@ -68,6 +89,11 @@ export function analyzeSceneQuality(scene: AnimationScene): SceneQualityReport {
       check(Boolean(beat.sound && beat.sound !== "none"), !beat.sound || beat.sound === "none" ? { severity: "info", beatId: beat.id, category: "audio-vfx", problem: "High-impact beat has no sound cue.", recommendation: "Add a punch, kick, block, energy or explosion cue." } : undefined);
     }
 
+    if (beat.environmentAction && beat.environmentAction !== "none") {
+      const validProp = Boolean(beat.environmentTargetId && propIds.has(beat.environmentTargetId));
+      check(validProp, !validProp ? { severity: "major", beatId: beat.id, category: "environment", problem: "The beat interacts with an environment prop that is not defined in this scene.", recommendation: "Add the target prop to the scene or set the environment action to none." } : undefined);
+    }
+
     const previousBeat = beats[index - 1];
     if (previousBeat && previousBeat.actor === beat.actor) {
       const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -84,6 +110,8 @@ export function analyzeSceneQuality(scene: AnimationScene): SceneQualityReport {
   if (beats.some((beat) => beat.actorPose && beat.targetPose)) strengths.push("Explicit rig poses are available for attacker and target.");
   if (beats.some((beat) => beat.vfx?.length)) strengths.push("At least one beat has an authored visual-effects cue.");
   if (beats.some((beat) => beat.sound && beat.sound !== "none")) strengths.push("Sound cues are aligned to the action timeline.");
+  if (cameraKeys.length >= 2) strengths.push("Camera coverage contains multiple interpolated framing keys.");
+  if (beats.some((beat) => beat.environmentAction && beat.environmentAction !== "none")) strengths.push("At least one action beat is authored to interact with a scene prop.");
   if (issues.length === 0) strengths.push("No structural timing, target-reaction or continuity issues were detected.");
   return { score, issues: issues.slice(0, 24), strengths, checks: { total, passed } };
 }

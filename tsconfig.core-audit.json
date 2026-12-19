@@ -19,6 +19,9 @@
   },
   "include": [
     "lib/types.ts",
+    "lib/camera.ts",
+    "lib/environment-motion.ts",
+    "lib/director-skills.ts",
     "lib/rig-engine.ts",
     "lib/rig-geometry.ts",
     "lib/keyframe-tools.ts",

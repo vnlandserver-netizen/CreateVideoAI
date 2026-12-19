@@ -15,6 +15,20 @@ export type TrajectoryType = "direct" | "arc" | "sweep" | "dash" | "backstep" | 
 export type VfxCue = "speed-trail" | "afterimage" | "impact-burst" | "block-sparks" | "shockwave" | "dust" | "energy-aura" | "slash-trail";
 export type SoundCue = "none" | "whoosh" | "punch" | "kick" | "block" | "energy" | "explosion" | "footstep";
 export type EasingName = "linear" | "ease-in" | "ease-out" | "ease-in-out";
+export type SceneEnvironment = "training-arena" | "desktop-world" | "voxel-world" | "neon-city" | "industrial" | "abstract-space";
+export type EnvironmentPropType = "block" | "crate" | "platform" | "panel" | "window" | "portal" | "button" | "data-cube" | "cursor" | "selection" | "timeline" | "brush" | "eraser";
+export type EnvironmentAction = "none" | "break" | "build" | "activate" | "push" | "throw" | "bounce" | "interact";
+
+export interface EnvironmentProp {
+  id: string;
+  type: EnvironmentPropType;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color: string;
+  label?: string;
+}
 
 /** Angles are degrees. Arm/leg angles are measured from the local downward axis. */
 export interface RigPose {
@@ -94,6 +108,9 @@ export interface AnimationBeat {
   targetPose?: RigPose;
   /** Editable attack/defense radii. Defaults are inferred for legacy projects. */
   combatZones?: CombatZoneSettings;
+  /** Optional, renderer-supported interaction with a scene prop. */
+  environmentAction?: EnvironmentAction;
+  environmentTargetId?: string;
 }
 
 export interface AnimationScene {
@@ -104,6 +121,10 @@ export interface AnimationScene {
   beats: AnimationBeat[];
   /** Explicit, editable per-character joint keyframes. Optional for v0.1 project migration. */
   rigKeyframes?: RigKeyframe[];
+  /** Camera framing and motion are evaluated on every preview/export frame. */
+  cameraKeyframes?: import("@/lib/camera").CameraKeyframe[];
+  environment?: SceneEnvironment;
+  environmentProps?: EnvironmentProp[];
 }
 
 export interface Storyboard {
@@ -115,6 +136,7 @@ export interface Storyboard {
 }
 
 export interface GenerateRequest {
+  directorSkills?: Array<"storyboarding" | "2d-animation" | "camera-language" | "desktop-world" | "creator-vs-canvas" | "voxel-world" | "environment-interaction" | "visual-art-direction" | "editing-rhythm">;
   idea: string;
   durationSeconds: number;
   intensity: "high" | "extreme";

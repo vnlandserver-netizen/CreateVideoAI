@@ -396,3 +396,36 @@ a { color: inherit; }
 .shot-regeneration-box small { color: var(--muted); font-size: 9px; line-height: 1.45; }
 
 .engine-quality-card { border-color: rgba(75,190,220,.28); }
+
+/* AI media lab: image, video, vision and Foley generation */
+.media-generation-panel { display: grid; gap: 10px; padding: 12px; border: 1px solid rgba(72,190,220,.22); border-radius: 10px; background: linear-gradient(145deg,rgba(32,74,94,.12),rgba(255,255,255,.012)); }
+.media-generation-panel .subsection-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.media-generation-panel .subsection-heading strong { display: inline-flex; align-items: center; gap: 6px; color: #c4eefa; font: 700 9px var(--mono); letter-spacing: .07em; }
+.media-generation-panel .subsection-heading > span { color: #7f91a8; font: 8px var(--mono); }
+.media-generation-panel textarea { width: 100%; resize: vertical; line-height: 1.45; }
+.media-preview-card { display: grid; gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: rgba(0,0,0,.18); }
+.media-preview-card img { display: block; width: 100%; max-height: 280px; object-fit: contain; border-radius: 5px; background: #080b10; }
+.media-image-source { display: flex; align-items: center; gap: 7px; padding: 8px; border: 1px solid var(--line); border-radius: 7px; color: #92a2b6; background: rgba(255,255,255,.02); font-size: 9px; line-height: 1.45; overflow-wrap: anywhere; }
+.status-dot { flex: 0 0 7px; width: 7px; height: 7px; border-radius: 50%; background: #7a8798; }
+.status-dot.ready { background: #54d99d; box-shadow: 0 0 9px rgba(84,217,157,.45); }
+.media-download-link { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; text-decoration: none; }
+.vision-report { display: grid; gap: 8px; padding: 10px; border: 1px solid rgba(70,196,224,.24); border-radius: 8px; background: rgba(37,113,137,.07); }
+.vision-report > p { margin: 0; color: #c4d2e1; font-size: 10px; line-height: 1.5; }
+.vision-report ul { display: grid; gap: 4px; margin: 0; padding-left: 17px; color: #82d9b0; font-size: 9px; }
+.vision-score { display: flex; align-items: baseline; justify-content: space-between; color: #7f94a9; font: 9px var(--mono); }
+.vision-score strong { color: #79e1ff; font-size: 20px; }
+.vision-issue { display: grid; gap: 4px; padding: 8px; border-left: 2px solid #718399; border-radius: 5px; background: rgba(0,0,0,.15); }
+.vision-issue.critical { border-color: #f05d68; }.vision-issue.major { border-color: #f49d57; }.vision-issue.minor { border-color: #d4bd65; }
+.vision-issue strong { color: #9aacc1; font: 8px var(--mono); }.vision-issue span { color: #e0e8f2; font-size: 10px; line-height: 1.4; }.vision-issue small { color: #8798ad; font-size: 9px; line-height: 1.45; }
+.media-generation-panel .spin { animation: media-spin .9s linear infinite; }
+@keyframes media-spin { to { transform: rotate(360deg); } }
+.foley-track { border-color: rgba(84,217,157,.25); background: rgba(84,217,157,.025); }
+.foley-track .external-audio-track-head strong { color: #8de6bc; }
+.audio-track-foley-indicator { position: absolute; top: 7px; height: 31px; min-width: 3px; border: 1px solid rgba(84,217,157,.5); border-radius: 4px; background: rgba(84,217,157,.2); pointer-events: none; }
+
+.media-preview-card video { display: block; width: 100%; max-height: 320px; border-radius: 6px; background: #05070a; }
+.foley-clip-row { display: grid; gap: 4px; margin-top: 8px; padding: 8px; border: 1px solid rgba(84,217,157,.18); border-radius: 7px; background: rgba(84,217,157,.025); }
+.foley-clip-row .external-audio-track-head strong { flex: 1; min-width: 0; overflow: hidden; color: #b8d9cc; text-overflow: ellipsis; white-space: nowrap; }
+.provider-status-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+.provider-status-grid > span { display: inline-flex; align-items: center; gap: 5px; padding: 5px 7px; border: 1px solid var(--line); border-radius: 5px; color: #8494a8; background: rgba(255,255,255,.02); font: 8px var(--mono); }
+.provider-status-grid .status-dot { width: 6px; height: 6px; }

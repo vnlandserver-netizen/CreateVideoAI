@@ -1,5 +1,6 @@
 import type { AnimationBeat, AnimationScene, Storyboard } from "@/lib/types";
 import { normalizeBeatMetadata } from "@/lib/beat-metadata";
+import { normalizeCameraKeyframes } from "@/lib/camera";
 
 const FPS = 24;
 const MIN_SCENE_FRAMES = 24;
@@ -108,7 +109,19 @@ export function normalizeStoryboardDuration(storyboard: Storyboard, requestedDur
       return { ...beat, startFrame, endFrame };
     });
 
-    return { ...scene, id: sceneId, durationFrames: newDuration, beats };
+    const cameraKeyframes = (scene.cameraKeyframes ?? []).map((key) => ({
+      ...key,
+      frame: Math.round((key.frame / Math.max(1, oldDuration - 1)) * Math.max(1, newDuration - 1))
+    }));
+    return {
+      ...scene,
+      id: sceneId,
+      durationFrames: newDuration,
+      beats,
+      environment: scene.environment ?? "training-arena",
+      environmentProps: scene.environmentProps ?? [],
+      cameraKeyframes: normalizeCameraKeyframes(cameraKeyframes, newDuration - 1)
+    };
   });
 
   return {

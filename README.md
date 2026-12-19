@@ -116,12 +116,22 @@ GROQ_API_KEY=gsk_your_real_key
 GROQ_MODEL=openai/gpt-oss-20b
 STICKFORGE_ACCESS_CODE=use_a_random_secret_at_least_32_chars
 
+# Image generation, image editing and Vision QA (one key for both Gemini models)
+OPENROUTER_API_KEY=replace_with_your_openrouter_key
+OPENROUTER_IMAGE_MODEL=google/gemini-nano-banana-3
+OPENROUTER_VISION_MODEL=google/gemini-3.6-flash
+
+
+# Optional media providers: generated video and Foley
+RUNWAYML_API_SECRET=your_runway_secret
+ELEVENLABS_API_KEY=your_elevenlabs_key
+
 # Optional Cloud Sync
 SUPABASE_URL=https://your-project.supabase.co
 SUPABASE_ANON_KEY=your_supabase_anon_key
 ```
 
-Never commit `.env.local`. Never prefix `GROQ_API_KEY` with `NEXT_PUBLIC_`. The access code is a shared deployment gate, not a full multi-user identity system. Use a long random value and keep it private.
+Never commit `.env.local`. Keep `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `RUNWAYML_API_SECRET` and `ELEVENLABS_API_KEY` server-side; never prefix provider secrets with `NEXT_PUBLIC_`. Create the OpenRouter key at https://openrouter.ai/keys. OpenRouter routes image generation/editing to Gemini Nano Banana 3 and visual QA to Gemini 3.6 Flash by default. Nano Banana 3 supports reference-image editing and the OpenRouter endpoint exposes native `background` modes (`auto`, `opaque`, `transparent`). The Groq-hosted `openai/gpt-oss-20b` model slug does not require an OpenAI API key. The access code is a shared deployment gate, not a full multi-user identity system. Use a long random value and keep it private.
 
 ### Supabase Cloud Sync setup
 
@@ -141,7 +151,7 @@ More details: `docs/SUPABASE_CLOUD_SYNC.md`.
 | Command | Purpose |
 |---|---|
 | `npm run dev` | Local development server |
-| `npm test` | All 24 deterministic regression suites |
+| `npm test` | All 28 deterministic regression suites |
 | `npm run test:ai-review` | Multi-perspective AI review contract |
 | `npm run test:cloud-sync` | Cloud config, cookies, origin and RLS contract tests |
 | `npm run test:audio-engine` | Frame-accurate SFX scheduling tests |
@@ -160,7 +170,7 @@ See [`docs/VERCEL_DEPLOYMENT.md`](docs/VERCEL_DEPLOYMENT.md) for the exact proje
 3. Run `npm test`, `npm run typecheck`, `npm run build` locally.
 4. Push to GitHub. `.github/workflows/ci.yml` runs install, tests, whole-app typecheck and production build.
 5. Import the repository in Vercel with Root Directory `.`. `vercel.json` pins the Next.js framework, npm install command and `npm run build`.
-6. Configure `GROQ_API_KEY`, optional `GROQ_MODEL`, and `STICKFORGE_ACCESS_CODE` in Vercel Environment Variables. For Cloud Sync, also configure `SUPABASE_URL` and `SUPABASE_ANON_KEY` and apply the SQL schema.
+6. Configure `GROQ_API_KEY`, `OPENROUTER_API_KEY`, and `STICKFORGE_ACCESS_CODE` in Vercel Environment Variables. Add `RUNWAYML_API_SECRET` for generated video and `ELEVENLABS_API_KEY` for Foley. For Cloud Sync, also configure `SUPABASE_URL` and `SUPABASE_ANON_KEY` and apply the SQL schema.
 7. Redeploy after environment variable changes. Follow `docs/RELEASE_CHECKLIST.md` before promoting to Production.
 
 Groq generation/review routes run in Node.js with a 45-second upstream timeout and Vercel `maxDuration=60`. Video rendering is browser-side; do not run full film rendering inside a Vercel Function.

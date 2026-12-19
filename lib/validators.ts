@@ -1,10 +1,13 @@
 import { z } from "zod";
+import { DIRECTOR_SKILLS } from "@/lib/director-skills";
+import { cameraTimelineSpansScene } from "@/lib/camera";
 
 export const generateRequestSchema = z.object({
   idea: z.string().trim().min(12, "Describe the animation idea in at least 12 characters.").max(2400),
   durationSeconds: z.number().int().min(8).max(60),
   intensity: z.enum(["high", "extreme"]),
-  model: z.enum(["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"]).optional()
+  model: z.enum(["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"]).optional(),
+  directorSkills: z.array(z.enum(DIRECTOR_SKILLS.map((skill) => skill.id) as [typeof DIRECTOR_SKILLS[number]["id"], ...typeof DIRECTOR_SKILLS[number]["id"][]])).min(1).max(9).default(DIRECTOR_SKILLS.map((skill) => skill.id))
 });
 
 const plannedPoseSchema = z.object({
@@ -23,6 +26,26 @@ const plannedPoseSchema = z.object({
   rightShin: z.number().min(-150).max(150)
 }).strict();
 
+
+const cameraKeyframeSchema = z.object({
+  frame: z.number().int().min(0).max(1440),
+  x: z.number().min(-300).max(1260),
+  y: z.number().min(-200).max(740),
+  zoom: z.number().min(0.55).max(2.2),
+  roll: z.number().min(-20).max(20),
+  shot: z.enum(["extreme-wide", "wide", "medium", "close-up", "extreme-close-up"]),
+  angle: z.enum(["eye-level", "low-angle", "high-angle", "overhead", "dutch"]),
+  move: z.enum(["static", "pan", "track", "push-in", "pull-out", "whip-pan", "tilt", "shake"])
+}).strict();
+const environmentPropSchema = z.object({
+  id: z.string().trim().min(1).max(64),
+  type: z.enum(["block", "crate", "platform", "panel", "window", "portal", "button", "data-cube", "cursor", "selection", "timeline", "brush", "eraser"]),
+  x: z.number().min(-100).max(1060), y: z.number().min(-100).max(600),
+  width: z.number().min(16).max(360), height: z.number().min(12).max(260),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/), label: z.string().max(32)
+}).strict();
+const environmentActionSchema = z.enum(["none", "break", "build", "activate", "push", "throw", "bounce", "interact"]);
+
 export const storyboardSchema = z.object({
   title: z.string().trim().min(1).max(100),
   logline: z.string().trim().min(1).max(320),
@@ -33,6 +56,9 @@ export const storyboardSchema = z.object({
     title: z.string().trim().min(1).max(80),
     durationFrames: z.number().int().min(24).max(1440),
     summary: z.string().trim().min(1).max(300),
+    environment: z.enum(["training-arena", "desktop-world", "voxel-world", "neon-city", "industrial", "abstract-space"]),
+    environmentProps: z.array(environmentPropSchema).max(8),
+    cameraKeyframes: z.array(cameraKeyframeSchema).min(2).max(8),
     beats: z.array(z.object({
       id: z.string().trim().min(1).max(96),
       startFrame: z.number().int().min(0),
@@ -50,6 +76,8 @@ export const storyboardSchema = z.object({
       contactRatio: z.number().min(0.35).max(0.85).default(0.68),
       vfx: z.array(z.enum(["speed-trail", "afterimage", "impact-burst", "block-sparks", "shockwave", "dust", "energy-aura", "slash-trail"])).max(8).default([]),
       sound: z.enum(["none", "whoosh", "punch", "kick", "block", "energy", "explosion", "footstep"]).default("none"),
+      environmentAction: environmentActionSchema.default("none"),
+      environmentTargetId: z.string().max(64).default("none"),
       actorPose: plannedPoseSchema,
       targetPose: plannedPoseSchema,
       combatZones: z.object({
@@ -64,6 +92,30 @@ export const storyboardSchema = z.object({
       if ((beat.actionType === "attack" || beat.actionType === "clash") && beat.targetActor === "none") {
         context.addIssue({ code: "custom", path: ["targetActor"], message: "An attack or clash must identify its opposing target." });
       }
+      if (beat.environmentAction !== "none" && beat.environmentTargetId === "none") {
+        context.addIssue({ code: "custom", path: ["environmentTargetId"], message: "An environment action must identify a prop target." });
+      }
     })).min(2).max(6)
+  }).superRefine((scene, context) => {
+    const propIds = scene.environmentProps.map((prop) => prop.id);
+    if (new Set(propIds).size !== propIds.length) {
+      context.addIssue({ code: "custom", path: ["environmentProps"], message: "Environment prop IDs must be unique within a scene." });
+    }
+    const propIdSet = new Set(propIds);
+    scene.beats.forEach((beat, index) => {
+      if (beat.environmentAction !== "none" && !propIdSet.has(beat.environmentTargetId)) {
+        context.addIssue({ code: "custom", path: ["beats", index, "environmentTargetId"], message: "Environment action must target a prop defined in this scene." });
+      }
+    });
+    const cameraFrames = scene.cameraKeyframes.map((key) => key.frame);
+    if (cameraFrames.some((frame) => frame >= scene.durationFrames)) {
+      context.addIssue({ code: "custom", path: ["cameraKeyframes"], message: "Camera keyframes must remain inside the rendered scene frames." });
+    }
+    if (new Set(cameraFrames).size !== cameraFrames.length) {
+      context.addIssue({ code: "custom", path: ["cameraKeyframes"], message: "Camera keyframes must use unique frame numbers." });
+    }
+    if (!cameraTimelineSpansScene(scene.cameraKeyframes, scene.durationFrames)) {
+      context.addIssue({ code: "custom", path: ["cameraKeyframes"], message: "Camera keys must begin at frame 0 and cover the final rendered frame." });
+    }
   })).min(3).max(6)
 });

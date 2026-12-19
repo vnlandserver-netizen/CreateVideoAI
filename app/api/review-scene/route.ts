@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { reviewSceneRequestSchema, sceneReviewResultSchema } from "@/lib/ai-scene-schemas";
 import { authorizeStudioAi, callGroqJson, readBoundedJson } from "@/lib/server-ai";
 
@@ -21,9 +22,14 @@ const REVIEW_PASSES = [
     label: "Timing & pose readability",
     system: `You are STICKFORGE's animation supervisor. Review only pose readability, key pose contrast, frame timing, anticipation length, action spacing, recovery, silhouette clarity, VFX/audio timing and suitability for fast 24 FPS action. Inspect the actual numeric poses and sampled scene.rigKeyframes; do not judge motion quality from prose alone. Do not rewrite the scene. Return JSON only with score (0-100), summary, issues (severity, beatId, category, problem, recommendation), and strengths. Do not invent facts absent from the scene. Flag beats too short to read, overlong idle windows, unclear poses, effects that obscure silhouettes and contact timings outside beat bounds.`,
   },
+  {
+    id: "camera-visual-direction",
+    label: "Camera & visual direction",
+    system: `You are STICKFORGE's cinematographer and visual-development supervisor. Review cameraKeyframes, shot sizes, camera movement, angle changes, x/y framing, zoom, roll, scene environment and prop plan. Check that the first shot establishes geography; camera motion is motivated by action; close-ups are reserved for meaningful details; wide shots preserve spatial clarity; screen direction and the 180-degree axis remain coherent; contact points and both fighters remain in frame; camera moves do not jump or shake arbitrarily; desktop/voxel scenes use their environment props as coherent physical elements. This is a 2D camera, so do not demand true 3D orbit. Do not rewrite the scene. Return JSON only with score (0-100), summary, issues (severity, beatId, category, problem, recommendation), and strengths. Use category camera or environment for these findings. Do not invent facts absent from the scene.`,
+  },
 ] as const;
 
-type ReviewIssue = { severity: "critical" | "major" | "minor" | "info"; beatId: string; category: "continuity" | "timing" | "choreography" | "pose" | "contact" | "readability" | "variety"; problem: string; recommendation: string };
+type ReviewIssue = z.infer<typeof sceneReviewResultSchema>["issues"][number];
 
 export async function POST(request: Request) {
   const body = await readBoundedJson(request, 96 * 1024);

@@ -7,6 +7,9 @@ import { normalizeBeatMetadata } from "@/lib/beat-metadata";
 import { CANVAS_HEIGHT, CANVAS_WIDTH, FLOOR_Y, evaluateRigPose } from "@/lib/rig-engine";
 import { detectRigCollisions, getRigGeometry, moveRigHandle, nearestRigHandle, type Vec2 } from "@/lib/rig-geometry";
 import { buildCombatVolumes, detectCombatContact } from "@/lib/combat-engine";
+import { getPropActionDirection } from "@/lib/environment-motion";
+import { applyCameraTransform, cameraScreenToWorld, evaluateCamera, projectStagePoint, type CameraKeyframe } from "@/lib/camera";
+import type { EnvironmentProp, SceneEnvironment } from "@/lib/types";
 
 interface AnimationPreviewProps {
   frame: number;
@@ -24,6 +27,9 @@ interface AnimationPreviewProps {
   onionSkin?: boolean;
   smearFrames?: boolean;
   characterProportions?: CharacterProportionSet;
+  cameraKeyframes?: CameraKeyframe[];
+  environment?: SceneEnvironment;
+  environmentProps?: EnvironmentProp[];
   footLocks?: FootLocks;
   onEditStart?: () => void;
   onPoseChange?: (actor: CharacterId, pose: RigPose, footLocks?: FootLocks) => void;
@@ -333,24 +339,216 @@ function drawSmearFrame(ctx: CanvasRenderingContext2D, from: RigPose, to: RigPos
   ctx.restore();
 }
 
-function renderFrame(ctx: CanvasRenderingContext2D, frame: number, totalFrames: number, sceneIndex: number, beats: AnimationBeat[], keyframes: RigKeyframe[], showMotionPaths: boolean, editorActor?: CharacterId, directManipulation = false, showCollisions = false, footLocks?: FootLocks, onionSkin = false, showCombatZones = false, selectedBeatId?: string | null, smearFrames = true, characterProportions?: CharacterProportionSet) {
+function drawEnvironmentBackground(ctx: CanvasRenderingContext2D, environment: SceneEnvironment | undefined, frame: number, sceneIndex: number) {
+  const kind = environment ?? "training-arena";
+  const gradient = ctx.createLinearGradient(0, 0, 0, CANVAS_HEIGHT);
+  if (kind === "desktop-world") {
+    gradient.addColorStop(0, "#121C3B"); gradient.addColorStop(1, "#29385C");
+    ctx.fillStyle = gradient; ctx.fillRect(-180, -120, 1320, 820);
+    ctx.save(); ctx.globalAlpha = 0.18;
+    for (let i = 0; i < 7; i += 1) {
+      const x = 55 + i * 145; const y = 72 + (i % 3) * 70;
+      ctx.fillStyle = i % 2 ? "#47BCEB" : "#A88BFF";
+      ctx.beginPath(); ctx.roundRect(x, y, 78, 54, 9); ctx.fill();
+    }
+    ctx.restore();
+    ctx.fillStyle = "rgba(17,27,48,.74)"; ctx.fillRect(0, 416, CANVAS_WIDTH, 64);
+    ctx.fillStyle = "rgba(100,210,255,.42)"; ctx.fillRect(0, 414, CANVAS_WIDTH, 3);
+    ctx.fillStyle = "rgba(8,14,30,.94)"; ctx.fillRect(0, 480, CANVAS_WIDTH, 60);
+    ctx.fillStyle = "rgba(255,255,255,.15)"; ctx.fillRect(0, 479, CANVAS_WIDTH, 2);
+    for (let i = 0; i < 8; i += 1) {
+      ctx.fillStyle = ["#5AD0F4", "#B29BFF", "#5BE1B1", "#F6BF65"][i % 4];
+      ctx.beginPath(); ctx.roundRect(26 + i * 48, 493, 28, 28, 7); ctx.fill();
+    }
+    ctx.fillStyle = "rgba(255,255,255,.56)"; ctx.font = "600 12px Inter,Arial"; ctx.fillText("DIGITAL SPACE", 24, 34);
+  } else if (kind === "voxel-world") {
+    gradient.addColorStop(0, "#8BD7FA"); gradient.addColorStop(0.67, "#D4F2F5"); gradient.addColorStop(1, "#E6F5D5");
+    ctx.fillStyle = gradient; ctx.fillRect(-180, -120, 1320, 820);
+    ctx.fillStyle = "rgba(255,255,255,.78)";
+    for (let i = 0; i < 4; i += 1) {
+      const x = 70 + i * 235 + Math.sin(frame * 0.012 + i) * 8;
+      const y = 72 + (i % 2) * 42;
+      ctx.fillRect(x, y, 68, 16); ctx.fillRect(x + 14, y - 13, 38, 13); ctx.fillRect(x + 27, y + 16, 34, 9);
+    }
+    ctx.fillStyle = "#78B979"; ctx.fillRect(0, 416, CANVAS_WIDTH, 124);
+    ctx.fillStyle = "#4E985A"; ctx.fillRect(0, 416, CANVAS_WIDTH, 14);
+    ctx.fillStyle = "#976A4D"; ctx.fillRect(0, 430, CANVAS_WIDTH, 110);
+    for (let x = 0; x < CANVAS_WIDTH; x += 48) {
+      ctx.strokeStyle = "rgba(32,74,49,.18)"; ctx.lineWidth = 1; ctx.strokeRect(x, 416, 48, 48);
+      ctx.strokeRect(x, 464, 48, 48);
+    }
+  } else if (kind === "neon-city") {
+    gradient.addColorStop(0, "#10162F"); gradient.addColorStop(1, "#211C43");
+    ctx.fillStyle = gradient; ctx.fillRect(-180, -120, 1320, 820);
+    for (let i = 0; i < 14; i += 1) {
+      const x = i * 78 - 12; const h = 92 + ((i * 47 + sceneIndex * 19) % 150);
+      ctx.fillStyle = i % 2 ? "#182747" : "#202746"; ctx.fillRect(x, 365 - h, 65, h);
+      ctx.fillStyle = i % 3 ? "rgba(51,209,242,.55)" : "rgba(255,115,157,.5)";
+      for (let row = 0; row < Math.floor(h / 24); row += 1) for (let col = 0; col < 2; col += 1) ctx.fillRect(x + 12 + col * 24, 382 - h + row * 24, 7, 10);
+    }
+    ctx.fillStyle = "#11182D"; ctx.fillRect(0, 416, CANVAS_WIDTH, 124);
+    ctx.strokeStyle = "rgba(41,210,240,.28)"; ctx.lineWidth = 2;
+    for (let i = -5; i <= 5; i += 1) { ctx.beginPath(); ctx.moveTo(480 + i * 5, 416); ctx.lineTo(480 + i * 115, 540); ctx.stroke(); }
+  } else if (kind === "industrial") {
+    gradient.addColorStop(0, "#263447"); gradient.addColorStop(1, "#647080");
+    ctx.fillStyle = gradient; ctx.fillRect(-180, -120, 1320, 820);
+    ctx.fillStyle = "rgba(9,18,28,.36)";
+    for (let x = 38; x < 960; x += 180) { ctx.fillRect(x, 72, 18, 344); ctx.fillRect(x + 18, 88, 110, 12); }
+    ctx.strokeStyle = "rgba(235,244,255,.18)"; ctx.lineWidth = 9;
+    for (let y = 90; y < 330; y += 82) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(960, y); ctx.stroke(); }
+    ctx.fillStyle = "#35404B"; ctx.fillRect(0, 416, 960, 124);
+    ctx.strokeStyle = "rgba(240,190,82,.55)"; ctx.lineWidth = 3;
+    for (let x = -40; x < 960; x += 95) { ctx.beginPath(); ctx.moveTo(x, 416); ctx.lineTo(x + 35, 416); ctx.stroke(); }
+  } else if (kind === "abstract-space") {
+    gradient.addColorStop(0, "#080E24"); gradient.addColorStop(1, "#28204B");
+    ctx.fillStyle = gradient; ctx.fillRect(-180, -120, 1320, 820);
+    for (let i = 0; i < 54; i += 1) {
+      const x = (i * 173 + frame * (i % 2 ? 0.12 : -0.07) + 9600) % 960;
+      const y = 24 + ((i * 71) % 340);
+      ctx.fillStyle = i % 3 ? "rgba(91,211,255,.58)" : "rgba(255,135,181,.58)";
+      ctx.fillRect(x, y, i % 5 === 0 ? 3 : 2, i % 5 === 0 ? 3 : 2);
+    }
+    ctx.strokeStyle = "rgba(116,120,255,.2)"; ctx.lineWidth = 2;
+    for (let i = 0; i < 5; i += 1) { ctx.beginPath(); ctx.ellipse(480, 235, 105 + i * 46, 42 + i * 20, frame * 0.001, 0, Math.PI * 2); ctx.stroke(); }
+    ctx.fillStyle = "rgba(15,24,48,.8)"; ctx.fillRect(0, 416, 960, 124);
+  } else {
+    gradient.addColorStop(0, "#F6F8FB"); gradient.addColorStop(1, "#E8EEF5");
+    ctx.fillStyle = gradient; ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+    ctx.strokeStyle = "rgba(91,112,139,.075)"; ctx.lineWidth = 1;
+    for (let x = 40; x < CANVAS_WIDTH; x += 40) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, FLOOR_Y); ctx.stroke(); }
+    for (let y = 36; y < FLOOR_Y; y += 36) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(CANVAS_WIDTH, y); ctx.stroke(); }
+    ctx.fillStyle = "#D6DFE9"; ctx.fillRect(0, FLOOR_Y, CANVAS_WIDTH, CANVAS_HEIGHT - FLOOR_Y);
+    ctx.fillStyle = "#A4B3C3"; ctx.fillRect(0, FLOOR_Y, CANVAS_WIDTH, 2);
+  }
+}
+
+function drawPropShape(ctx: CanvasRenderingContext2D, prop: EnvironmentProp, frame: number, broken: boolean, reveal: number, offsetX = 0, actionAge = 0) {
+  if (broken) {
+    if (actionAge > 32) return;
+    ctx.save(); ctx.globalAlpha = 0.9 * Math.max(0, 1 - actionAge / 32);
+    for (let index = 0; index < 6; index += 1) {
+      const angle = index * 2.4 + 0.35;
+      const velocity = 1.4 + (index % 3) * 0.75;
+      const distance = velocity * actionAge;
+      ctx.fillStyle = prop.color;
+      ctx.save(); ctx.translate(prop.x + prop.width / 2 + Math.cos(angle) * distance, prop.y + prop.height / 2 + Math.sin(angle) * distance + 0.055 * actionAge * actionAge);
+      ctx.rotate(angle + actionAge * 0.12); ctx.fillRect(-5, -5, 10, 10); ctx.restore();
+    }
+    ctx.restore(); return;
+  }
+  if (reveal <= 0) return;
+  const x = prop.x + offsetX; const y = prop.y; const w = prop.width; const h = prop.height;
+  ctx.save(); ctx.globalAlpha = reveal;
+  if (prop.type === "block") {
+    ctx.fillStyle = prop.color; ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = "rgba(255,255,255,.24)"; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 10, y - 9); ctx.lineTo(x + w + 10, y - 9); ctx.lineTo(x + w, y); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "rgba(0,0,0,.18)"; ctx.beginPath(); ctx.moveTo(x + w, y); ctx.lineTo(x + w + 10, y - 9); ctx.lineTo(x + w + 10, y + h - 9); ctx.lineTo(x + w, y + h); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = "rgba(12,24,32,.25)"; ctx.strokeRect(x, y, w, h);
+  } else if (prop.type === "crate") {
+    ctx.fillStyle = prop.color; ctx.fillRect(x, y, w, h); ctx.strokeStyle = "rgba(20,28,38,.62)"; ctx.lineWidth = 4; ctx.strokeRect(x + 3, y + 3, w - 6, h - 6);
+    ctx.beginPath(); ctx.moveTo(x + 5, y + 5); ctx.lineTo(x + w - 5, y + h - 5); ctx.moveTo(x + w - 5, y + 5); ctx.lineTo(x + 5, y + h - 5); ctx.stroke();
+  } else if (prop.type === "platform") {
+    ctx.fillStyle = prop.color; ctx.fillRect(x, y, w, h); ctx.fillStyle = "rgba(255,255,255,.3)"; ctx.fillRect(x, y, w, 5); ctx.fillStyle = "rgba(0,0,0,.18)"; ctx.fillRect(x, y + h - 5, w, 5);
+  } else if (prop.type === "panel" || prop.type === "window") {
+    ctx.fillStyle = "rgba(12,22,42,.86)"; ctx.beginPath(); ctx.roundRect(x, y, w, h, 8); ctx.fill();
+    ctx.fillStyle = prop.color; ctx.fillRect(x + 2, y + 2, w - 4, 9);
+    ctx.fillStyle = "rgba(255,255,255,.68)"; ctx.font = "600 10px Inter,Arial"; ctx.fillText((prop.label || "SYSTEM PANEL").slice(0, 18), x + 9, y + 25);
+    ctx.fillStyle = "rgba(255,255,255,.16)"; for (let row = 0; row < 3; row += 1) ctx.fillRect(x + 9, y + 34 + row * 12, Math.max(10, w - 26 - row * 18), 4);
+  } else if (prop.type === "portal") {
+    ctx.shadowColor = prop.color; ctx.shadowBlur = 24; ctx.strokeStyle = prop.color; ctx.lineWidth = 7; ctx.beginPath(); ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.globalAlpha *= 0.35; ctx.fillStyle = prop.color; ctx.beginPath(); ctx.ellipse(x + w / 2, y + h / 2, w / 2 - 7, h / 2 - 7, 0, 0, Math.PI * 2); ctx.fill();
+  } else if (prop.type === "button") {
+    ctx.fillStyle = prop.color; ctx.beginPath(); ctx.roundRect(x, y, w, h, Math.min(12, h / 2)); ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,.8)"; ctx.font = "700 11px Inter,Arial"; ctx.textAlign = "center"; ctx.fillText((prop.label || "ACTIVATE").slice(0, 16), x + w / 2, y + h / 2 + 4); ctx.textAlign = "start";
+  } else if (prop.type === "cursor") {
+    ctx.save(); ctx.translate(x, y); ctx.fillStyle = prop.color; ctx.strokeStyle = "#FFFFFF"; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(w * 0.2, h * 0.78); ctx.lineTo(w * 0.38, h * 0.58); ctx.lineTo(w * 0.58, h); ctx.lineTo(w * 0.75, h * 0.9); ctx.lineTo(w * 0.55, h * 0.48); ctx.lineTo(w, h * 0.42); ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore();
+  } else if (prop.type === "selection") {
+    ctx.fillStyle = `${prop.color}22`; ctx.fillRect(x, y, w, h); ctx.strokeStyle = prop.color; ctx.lineWidth = 2; ctx.setLineDash([7, 5]); ctx.lineDashOffset = -frame % 12; ctx.strokeRect(x, y, w, h); ctx.setLineDash([]);
+  } else if (prop.type === "timeline") {
+    ctx.fillStyle = "rgba(13,20,38,.94)"; ctx.beginPath(); ctx.roundRect(x, y, w, h, 7); ctx.fill();
+    ctx.fillStyle = prop.color; ctx.fillRect(x + 4, y + 4, w - 8, 7);
+    for (let tick = 0; tick < 6; tick += 1) { const tx = x + 8 + tick * Math.max(8, (w - 18) / 5); ctx.strokeStyle = "rgba(255,255,255,.58)"; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(tx, y + 16); ctx.lineTo(tx, y + h - 5); ctx.stroke(); }
+    const playheadX = x + 8 + ((frame % 96) / 96) * Math.max(1, w - 16); ctx.strokeStyle = "#FFFFFF"; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(playheadX, y + 13); ctx.lineTo(playheadX, y + h - 3); ctx.stroke();
+  } else if (prop.type === "brush") {
+    ctx.save(); ctx.translate(x + w * 0.5, y + h * 0.5); ctx.rotate(-0.62); ctx.strokeStyle = prop.color; ctx.lineWidth = Math.max(5, w * 0.2); ctx.lineCap = "round"; ctx.beginPath(); ctx.moveTo(0, h * 0.42); ctx.lineTo(0, -h * 0.25); ctx.stroke(); ctx.fillStyle = "#C7A47A"; ctx.fillRect(-w * 0.18, -h * 0.42, w * 0.36, h * 0.18); ctx.restore();
+  } else if (prop.type === "eraser") {
+    ctx.save(); ctx.translate(x + w * 0.5, y + h * 0.5); ctx.rotate(-0.58); ctx.fillStyle = prop.color; ctx.beginPath(); ctx.roundRect(-w * 0.45, -h * 0.2, w * 0.9, h * 0.4, 5); ctx.fill(); ctx.strokeStyle = "rgba(20,28,38,.65)"; ctx.lineWidth = 2; ctx.stroke(); ctx.restore();
+  } else {
+    ctx.fillStyle = prop.color; ctx.beginPath(); ctx.moveTo(x + w / 2, y); ctx.lineTo(x + w, y + h / 2); ctx.lineTo(x + w / 2, y + h); ctx.lineTo(x, y + h / 2); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,.6)"; ctx.lineWidth = 2; ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawEnvironmentProps(ctx: CanvasRenderingContext2D, props: EnvironmentProp[] | undefined, beats: AnimationBeat[], activeBeat: AnimationBeat | undefined, frame: number, keyframes: RigKeyframe[], characterProportions?: CharacterProportionSet) {
+  if (!props?.length) return;
+  for (const prop of props) {
+    const history = beats.filter((beat) => beat.environmentTargetId === prop.id && beat.environmentAction && beat.environmentAction !== "none")
+      .sort((a, b) => a.startFrame - b.startFrame);
+    const completed = history.filter((beat) => frame >= beat.startFrame + Math.round((beat.endFrame - beat.startFrame) * (beat.contactRatio ?? 0.68)));
+    const latest = completed[completed.length - 1];
+    const live = activeBeat?.environmentTargetId === prop.id && activeBeat.environmentAction && activeBeat.environmentAction !== "none" ? activeBeat : null;
+    const actionBeat = live ?? latest;
+    const action = actionBeat?.environmentAction ?? "none";
+    const progress = actionBeat ? Math.max(0, Math.min(1, (frame - actionBeat.startFrame) / Math.max(1, actionBeat.endFrame - actionBeat.startFrame))) : 0;
+    const contact = actionBeat?.contactRatio ?? 0.68;
+    const triggered = Boolean(actionBeat && progress >= contact);
+    const contactFrame = actionBeat ? actionBeat.startFrame + Math.round((actionBeat.endFrame - actionBeat.startFrame) * contact) : frame;
+    const actionAge = Math.max(0, frame - contactFrame);
+    const actorId: CharacterId = actionBeat?.actor === "raze" ? "raze" : "vector";
+    const actorPoseAtContact = actionBeat
+      ? evaluateRigPose(keyframes, actorId, contactFrame, characterProportions?.[actorId])
+      : null;
+    const propCenterX = prop.x + prop.width / 2;
+    const actionDirection = actorPoseAtContact
+      ? getPropActionDirection(actorPoseAtContact.rootX, propCenterX)
+      : 1;
+    if (action === "break") {
+      if (triggered) { drawPropShape(ctx, prop, frame, true, 1, 0, actionAge); continue; }
+      drawPropShape(ctx, prop, frame, false, 1); continue;
+    }
+    if (action === "throw") {
+      if (triggered) {
+        const fade = Math.max(0, 1 - actionAge / 38);
+        if (fade > 0) drawPropShape(ctx, { ...prop, x: prop.x + actionDirection * actionAge * 5, y: prop.y - actionAge * 2 + actionAge * actionAge * 0.08 }, frame, false, fade);
+        continue;
+      }
+      drawPropShape(ctx, prop, frame, false, 1); continue;
+    }
+    if (action === "build") {
+      if (!triggered) continue;
+      const reveal = latest === actionBeat && !live ? 1 : Math.min(1, (progress - contact) / Math.max(0.01, 1 - contact));
+      drawPropShape(ctx, prop, frame, false, reveal); continue;
+    }
+    let pushOffset = 0;
+    let bounceOffset = 0;
+    if (action === "push" && triggered) pushOffset = actionDirection * Math.min(70, Math.max(0, progress - contact) * 180);
+    if (action === "bounce" && triggered) bounceOffset = Math.sin(actionAge * 0.34) * Math.max(0, 1 - actionAge / 42) * 18;
+    if (action === "activate" && triggered) {
+      ctx.save(); ctx.shadowColor = prop.color; ctx.shadowBlur = 28; ctx.globalAlpha = live ? 0.38 : 0.2; ctx.fillStyle = prop.color; ctx.fillRect(prop.x - 8, prop.y - 8, prop.width + 16, prop.height + 16); ctx.restore();
+    }
+    if (action === "interact" && triggered && actionAge < 36) {
+      ctx.save(); ctx.globalAlpha = (1 - actionAge / 36) * 0.75; ctx.strokeStyle = prop.color; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.ellipse(prop.x + prop.width / 2, prop.y + prop.height / 2, 12 + actionAge * 2.2, 8 + actionAge * 1.2, 0, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+    }
+    drawPropShape(ctx, { ...prop, y: prop.y - bounceOffset }, frame, false, 1, pushOffset);
+  }
+}
+function renderFrameFlat(ctx: CanvasRenderingContext2D, frame: number, totalFrames: number, sceneIndex: number, beats: AnimationBeat[], keyframes: RigKeyframe[], showMotionPaths: boolean, editorActor?: CharacterId, directManipulation = false, showCollisions = false, footLocks?: FootLocks, onionSkin = false, showCombatZones = false, selectedBeatId?: string | null, smearFrames = true, characterProportions?: CharacterProportionSet, cameraKeyframes?: CameraKeyframe[], environment?: SceneEnvironment, environmentProps?: EnvironmentProp[]) {
   ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
   const background = ctx.createLinearGradient(0, 0, 0, CANVAS_HEIGHT);
-  background.addColorStop(0, "#F6F8FB");
-  background.addColorStop(1, "#E8EEF5");
+  background.addColorStop(0, "#10172B");
+  background.addColorStop(1, "#26334B");
   ctx.fillStyle = background;
   ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
 
+  const camera = evaluateCamera(cameraKeyframes, frame);
   ctx.save();
-  ctx.strokeStyle = "rgba(91, 112, 139, 0.075)";
-  ctx.lineWidth = 1;
-  for (let x = 40; x < CANVAS_WIDTH; x += 40) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, FLOOR_Y); ctx.stroke(); }
-  for (let y = 36; y < FLOOR_Y; y += 36) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(CANVAS_WIDTH, y); ctx.stroke(); }
-  ctx.fillStyle = "#D6DFE9";
-  ctx.fillRect(0, FLOOR_Y, CANVAS_WIDTH, CANVAS_HEIGHT - FLOOR_Y);
-  ctx.fillStyle = "#A4B3C3";
-  ctx.fillRect(0, FLOOR_Y, CANVAS_WIDTH, 2);
-  ctx.restore();
+  applyCameraTransform(ctx, camera, frame);
+  drawEnvironmentBackground(ctx, environment, frame, sceneIndex);
+  const activeBeatRaw = beats.find((beat) => frame >= beat.startFrame && frame < beat.endFrame);
+  drawEnvironmentProps(ctx, environmentProps, beats, activeBeatRaw, frame, keyframes, characterProportions);
 
   if (showMotionPaths) {
     drawMotionPath(ctx, keyframes, "vector");
@@ -359,7 +557,6 @@ function renderFrame(ctx: CanvasRenderingContext2D, frame: number, totalFrames: 
 
   const vector = evaluateRigPose(keyframes, "vector", frame, characterProportions?.vector);
   const raze = evaluateRigPose(keyframes, "raze", frame, characterProportions?.raze);
-  const activeBeatRaw = beats.find((beat) => frame >= beat.startFrame && frame < beat.endFrame);
   if (activeBeatRaw) {
     const activeBeat = normalizeBeatMetadata(activeBeatRaw);
     const attackerId: CharacterId = activeBeat.actor === "raze" ? "raze" : "vector";
@@ -494,8 +691,97 @@ function renderFrame(ctx: CanvasRenderingContext2D, frame: number, totalFrames: 
   ctx.fillText("RAZE", raze.rootX - 16, FLOOR_Y + 36);
   ctx.restore();
 
-  // Keep the frame value referenced in this renderer for deterministic future frame caching.
+  // Close the world transform after the full scene has been drawn.
+  ctx.restore();
   void totalFrames;
+}
+
+/** Perspective mesh renderer for a 2.5D stage. The entire animation is rendered once to an
+ * offscreen surface, then each mesh triangle is projected through the camera's yaw/pitch/FOV.
+ * This keeps sprites, props, VFX and editor overlays on the same camera plane. */
+const perspectiveSurfaces = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
+
+function triangleTransform(source: [Point, Point, Point], target: [Point, Point, Point]) {
+  const [p0, p1, p2] = source;
+  const [q0, q1, q2] = target;
+  const denominator = p0.x * (p1.y - p2.y) + p1.x * (p2.y - p0.y) + p2.x * (p0.y - p1.y);
+  if (!Number.isFinite(denominator) || Math.abs(denominator) < 1e-7) return null;
+  const solve = (v0: number, v1: number, v2: number) => ({
+    a: (v0 * (p1.y - p2.y) + v1 * (p2.y - p0.y) + v2 * (p0.y - p1.y)) / denominator,
+    c: (v0 * (p2.x - p1.x) + v1 * (p0.x - p2.x) + v2 * (p1.x - p0.x)) / denominator,
+    e: (v0 * (p1.x * p2.y - p2.x * p1.y) + v1 * (p2.x * p0.y - p0.x * p2.y) + v2 * (p0.x * p1.y - p1.x * p0.y)) / denominator
+  });
+  const x = solve(q0.x, q1.x, q2.x);
+  const y = solve(q0.y, q1.y, q2.y);
+  return { a: x.a, b: y.a, c: x.c, d: y.c, e: x.e, f: y.e };
+}
+
+function warpPerspective(ctx: CanvasRenderingContext2D, sourceCanvas: HTMLCanvasElement, camera: ReturnType<typeof evaluateCamera>, scaleX: number, scaleY: number) {
+  const width = sourceCanvas.width;
+  const height = sourceCanvas.height;
+  const columns = 16;
+  const rows = 9;
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  const project = (sx: number, sy: number): Point => {
+    const logical = projectStagePoint({ x: sx / scaleX, y: sy / scaleY }, camera);
+    return { x: logical.x * scaleX, y: logical.y * scaleY };
+  };
+  const drawTriangle = (source: [Point, Point, Point], target: [Point, Point, Point]) => {
+    if (target.some((point) => !Number.isFinite(point.x) || !Number.isFinite(point.y))) return;
+    const matrix = triangleTransform(source, target);
+    if (!matrix) return;
+    ctx.save();
+    ctx.setTransform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f);
+    ctx.beginPath();
+    ctx.moveTo(source[0].x, source[0].y);
+    ctx.lineTo(source[1].x, source[1].y);
+    ctx.lineTo(source[2].x, source[2].y);
+    ctx.closePath();
+    ctx.clip();
+    ctx.drawImage(sourceCanvas, 0, 0);
+    ctx.restore();
+  };
+  for (let row = 0; row < rows; row += 1) {
+    const sy0 = height * row / rows;
+    const sy1 = height * (row + 1) / rows;
+    for (let column = 0; column < columns; column += 1) {
+      const sx0 = width * column / columns;
+      const sx1 = width * (column + 1) / columns;
+      const a = { x: sx0, y: sy0 }, b = { x: sx1, y: sy0 }, c = { x: sx1, y: sy1 }, d = { x: sx0, y: sy1 };
+      const pa = project(a.x, a.y), pb = project(b.x, b.y), pc = project(c.x, c.y), pd = project(d.x, d.y);
+      drawTriangle([a, b, c], [pa, pb, pc]);
+      drawTriangle([a, c, d], [pa, pc, pd]);
+    }
+  }
+  ctx.restore();
+}
+
+function renderFrame(ctx: CanvasRenderingContext2D, frame: number, totalFrames: number, sceneIndex: number, beats: AnimationBeat[], keyframes: RigKeyframe[], showMotionPaths: boolean, editorActor?: CharacterId, directManipulation = false, showCollisions = false, footLocks?: FootLocks, onionSkin = false, showCombatZones = false, selectedBeatId?: string | null, smearFrames = true, characterProportions?: CharacterProportionSet, cameraKeyframes?: CameraKeyframe[], environment?: SceneEnvironment, environmentProps?: EnvironmentProp[]) {
+  const camera = evaluateCamera(cameraKeyframes, frame);
+  if (Math.abs(camera.yaw) < 0.01 && Math.abs(camera.pitch) < 0.01) {
+    renderFrameFlat(ctx, frame, totalFrames, sceneIndex, beats, keyframes, showMotionPaths, editorActor, directManipulation, showCollisions, footLocks, onionSkin, showCombatZones, selectedBeatId, smearFrames, characterProportions, cameraKeyframes, environment, environmentProps);
+    return;
+  }
+  const targetCanvas = ctx.canvas as HTMLCanvasElement;
+  let surface = perspectiveSurfaces.get(targetCanvas);
+  if (!surface || surface.width !== targetCanvas.width || surface.height !== targetCanvas.height) {
+    surface = document.createElement("canvas");
+    surface.width = targetCanvas.width;
+    surface.height = targetCanvas.height;
+    perspectiveSurfaces.set(targetCanvas, surface);
+  }
+  const surfaceContext = surface.getContext("2d");
+  if (!surfaceContext) throw new Error("Unable to create the perspective camera surface.");
+  const currentTransform = ctx.getTransform();
+  surfaceContext.setTransform(currentTransform.a, currentTransform.b, currentTransform.c, currentTransform.d, currentTransform.e, currentTransform.f);
+  renderFrameFlat(surfaceContext, frame, totalFrames, sceneIndex, beats, keyframes, showMotionPaths, editorActor, directManipulation, showCollisions, footLocks, onionSkin, showCombatZones, selectedBeatId, smearFrames, characterProportions, cameraKeyframes, environment, environmentProps);
+  const scaleX = targetCanvas.width / CANVAS_WIDTH;
+  const scaleY = targetCanvas.height / CANVAS_HEIGHT;
+  warpPerspective(ctx, surface, camera, scaleX, scaleY);
 }
 
 /** Draw a clean deterministic export frame without editor overlays or React state. */
@@ -506,11 +792,14 @@ export function renderAnimationFrameToCanvas(
   sceneIndex: number,
   beats: AnimationBeat[],
   keyframes: RigKeyframe[],
-  characterProportions?: CharacterProportionSet
+  characterProportions?: CharacterProportionSet,
+  cameraKeyframes?: CameraKeyframe[],
+  environment?: SceneEnvironment,
+  environmentProps?: EnvironmentProp[]
 ): void {
   const context = canvas.getContext("2d");
   if (!context) throw new Error("Unable to create a 2D canvas context for export.");
-  renderFrame(context, frame, totalFrames, sceneIndex, beats, keyframes, false, undefined, false, false, undefined, false, false, undefined, true, characterProportions);
+  renderFrame(context, frame, totalFrames, sceneIndex, beats, keyframes, false, undefined, false, false, undefined, false, false, undefined, true, characterProportions, cameraKeyframes, environment, environmentProps);
 }
 
 interface DragState { pointerId: number; actor: CharacterId; handle: RigHandleId }
@@ -519,6 +808,7 @@ export function AnimationPreview({
   frame, totalFrames, sceneIndex, canvasRef, beats, keyframes, showMotionPaths = false,
   editorActor, directManipulation = false, showCollisions = false, footLocks,
   onionSkin = false, showCombatZones = false, selectedBeatId, smearFrames = true, characterProportions,
+  cameraKeyframes, environment, environmentProps,
   onEditStart, onPoseChange, onEditEnd
 }: AnimationPreviewProps) {
   const internalRef = useRef<HTMLCanvasElement | null>(null);
@@ -529,12 +819,13 @@ export function AnimationPreview({
     if (!canvas) return;
     const context = canvas.getContext("2d");
     if (!context) return;
-    renderFrame(context, frame, totalFrames, sceneIndex, beats, keyframes, showMotionPaths, editorActor, directManipulation, showCollisions, footLocks, onionSkin, showCombatZones, selectedBeatId, smearFrames, characterProportions);
-  }, [frame, totalFrames, sceneIndex, canvasRef, beats, keyframes, showMotionPaths, editorActor, directManipulation, showCollisions, showCombatZones, selectedBeatId, onionSkin, smearFrames, characterProportions, footLocks]);
+    renderFrame(context, frame, totalFrames, sceneIndex, beats, keyframes, showMotionPaths, editorActor, directManipulation, showCollisions, footLocks, onionSkin, showCombatZones, selectedBeatId, smearFrames, characterProportions, cameraKeyframes, environment, environmentProps);
+  }, [frame, totalFrames, sceneIndex, canvasRef, beats, keyframes, showMotionPaths, editorActor, directManipulation, showCollisions, showCombatZones, selectedBeatId, onionSkin, smearFrames, characterProportions, cameraKeyframes, environment, environmentProps, footLocks]);
 
   const toCanvasPoint = (event: ReactPointerEvent<HTMLCanvasElement>): Vec2 => {
     const rect = event.currentTarget.getBoundingClientRect();
-    return { x: ((event.clientX - rect.left) / rect.width) * CANVAS_WIDTH, y: ((event.clientY - rect.top) / rect.height) * CANVAS_HEIGHT };
+    const screen = { x: ((event.clientX - rect.left) / rect.width) * CANVAS_WIDTH, y: ((event.clientY - rect.top) / rect.height) * CANVAS_HEIGHT };
+    return cameraScreenToWorld(screen, evaluateCamera(cameraKeyframes, frame), frame);
   };
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {

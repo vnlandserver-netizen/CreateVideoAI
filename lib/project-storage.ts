@@ -1,6 +1,7 @@
 import type { AnimationBeat, AnimationScene, CharacterId, EasingName, RigKeyframe, RigPose, Storyboard, CharacterProportionSet } from "@/lib/types";
 import { normalizeBeatMetadata } from "@/lib/beat-metadata";
 import { DEFAULT_CHARACTER_PROPORTIONS, normalizeCharacterProportions } from "@/lib/rig-geometry";
+import { CAMERA_ANGLES, CAMERA_MOVES, CAMERA_SHOTS, normalizeCameraKeyframes } from "@/lib/camera";
 
 export interface SavedProject {
   storyboard: Storyboard;
@@ -25,6 +26,9 @@ const REACTIONS = ["none", "block", "dodge", "recoil", "heavy-recoil", "launch",
 const TRAJECTORIES = ["direct", "arc", "sweep", "dash", "backstep", "jump", "fall", "stationary"];
 const VFX_CUES = ["speed-trail", "afterimage", "impact-burst", "block-sparks", "shockwave", "dust", "energy-aura", "slash-trail"];
 const SOUND_CUES = ["none", "whoosh", "punch", "kick", "block", "energy", "explosion", "footstep"];
+const ENVIRONMENTS = ["training-arena", "desktop-world", "voxel-world", "neon-city", "industrial", "abstract-space"];
+const PROP_TYPES = ["block", "crate", "platform", "panel", "window", "portal", "button", "data-cube", "cursor", "selection", "timeline", "brush", "eraser"];
+const ENVIRONMENT_ACTIONS = ["none", "break", "build", "activate", "push", "throw", "bounce", "interact"];
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const isText = (value: unknown): value is string => typeof value === "string";
 const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
@@ -99,6 +103,8 @@ function isBeat(value: unknown, durationFrames: number): value is AnimationBeat 
     && (value.contactRatio === undefined || (isNumber(value.contactRatio) && value.contactRatio >= 0.35 && value.contactRatio <= 0.85))
     && (value.vfx === undefined || (Array.isArray(value.vfx) && value.vfx.length <= 8 && value.vfx.every((cue) => VFX_CUES.includes(String(cue)))) )
     && (value.sound === undefined || SOUND_CUES.includes(String(value.sound)))
+    && (value.environmentAction === undefined || ENVIRONMENT_ACTIONS.includes(String(value.environmentAction)))
+    && (value.environmentTargetId === undefined || (isText(value.environmentTargetId) && value.environmentTargetId.length <= 64))
     && (value.actorPose === undefined || isPose(value.actorPose))
     && (value.targetPose === undefined || isPose(value.targetPose))
     && (value.combatZones === undefined || (
@@ -118,6 +124,35 @@ function isScene(value: unknown): value is AnimationScene {
     || value.durationFrames < 24 || value.durationFrames > MAX_PROJECT_FRAMES
     || !Array.isArray(value.beats) || value.beats.length < 1 || value.beats.length > 32) return false;
   if (!value.beats.every((beat) => isBeat(beat, value.durationFrames as number))) return false;
+  if (value.environment !== undefined && !ENVIRONMENTS.includes(String(value.environment))) return false;
+  if (value.environmentProps !== undefined) {
+    if (!Array.isArray(value.environmentProps) || value.environmentProps.length > 8) return false;
+    const props = value.environmentProps;
+    if (!props.every((prop) => isRecord(prop)
+      && isText(prop.id) && prop.id.trim().length > 0 && prop.id.length <= 64
+      && PROP_TYPES.includes(String(prop.type))
+      && isNumber(prop.x) && prop.x >= -100 && prop.x <= 1060
+      && isNumber(prop.y) && prop.y >= -100 && prop.y <= 600
+      && isNumber(prop.width) && prop.width >= 16 && prop.width <= 360
+      && isNumber(prop.height) && prop.height >= 12 && prop.height <= 260
+      && isText(prop.color) && /^#[0-9a-fA-F]{6}$/.test(prop.color)
+      && isText(prop.label) && prop.label.length <= 32)) return false;
+    if (new Set(props.map((prop) => isRecord(prop) ? prop.id : null)).size !== props.length) return false;
+    const propIds = new Set(props.map((prop) => isRecord(prop) ? String(prop.id) : ""));
+    if (!(value.beats as unknown[]).every((beat) => !isRecord(beat) || beat.environmentAction === undefined || beat.environmentAction === "none" || propIds.has(String(beat.environmentTargetId)))) return false;
+  }
+  if (value.cameraKeyframes !== undefined) {
+    if (!Array.isArray(value.cameraKeyframes) || value.cameraKeyframes.length > 8) return false;
+    if (!value.cameraKeyframes.every((key) => isRecord(key)
+      && isNumber(key.frame) && Number.isInteger(key.frame) && key.frame >= 0 && key.frame < (value.durationFrames as number)
+      && isNumber(key.x) && key.x >= -300 && key.x <= 1260
+      && isNumber(key.y) && key.y >= -200 && key.y <= 740
+      && isNumber(key.zoom) && key.zoom >= 0.55 && key.zoom <= 2.2
+      && isNumber(key.roll) && key.roll >= -20 && key.roll <= 20
+      && CAMERA_SHOTS.includes(key.shot as typeof CAMERA_SHOTS[number])
+      && CAMERA_ANGLES.includes(key.angle as typeof CAMERA_ANGLES[number])
+      && CAMERA_MOVES.includes(key.move as typeof CAMERA_MOVES[number]))) return false;
+  }
   if (new Set(value.beats.map((beat) => isRecord(beat) ? beat.id : null)).size !== value.beats.length) return false;
   const orderedBeats = [...value.beats] as AnimationBeat[];
   orderedBeats.sort((a, b) => a.startFrame - b.startFrame || a.endFrame - b.endFrame);
@@ -155,7 +190,8 @@ export function parseSavedProject(raw: string): SavedProject | null {
     // Migrate v0.1-v0.4 beats to executable combat metadata when a project is opened.
     const scenes = rawScenes.map((scene) => ({
       ...scene,
-      beats: scene.beats.map((beat) => normalizeBeatMetadata(beat))
+      beats: scene.beats.map((beat) => normalizeBeatMetadata(beat)),
+      cameraKeyframes: normalizeCameraKeyframes(scene.cameraKeyframes, scene.durationFrames - 1)
     }));
     const totalFrames = scenes.reduce((sum, scene) => sum + scene.durationFrames, 0);
     if (totalFrames < 1 || totalFrames > MAX_PROJECT_FRAMES || totalFrames % 24 !== 0) return null;

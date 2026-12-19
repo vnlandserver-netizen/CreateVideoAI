@@ -1,6 +1,6 @@
 {
   "name": "stickforge-ai",
-  "version": "1.1.6",
+  "version": "1.4.2",
   "private": true,
   "packageManager": "npm@10.9.2",
   "engines": {
@@ -14,7 +14,7 @@
     "lint": "npm run typecheck",
     "typecheck": "tsc --noEmit",
     "check": "npm run test && npm run typecheck && npm run build",
-    "test": "npm run test:syntax && npm run test:rig && npm run test:project && npm run test:storyboard && npm run test:beats && npm run test:metadata && npm run test:audio && npm run test:security && npm run test:groq-config && npm run test:generation-contract && npm run test:deployment-config && npm run test:vfx && npm run test:project-file && npm run test:scenes && npm run test:advanced-toolkit && npm run test:combat-engine && npm run test:combo-library && npm run test:gif-encoder && npm run test:proportions && npm run test:audio-engine && npm run test:ai-review && npm run test:cloud-sync && npm run test:scene-quality && npm run test:sprite-sheet",
+    "test": "npm run test:syntax && npm run test:rig && npm run test:project && npm run test:storyboard && npm run test:beats && npm run test:metadata && npm run test:audio && npm run test:security && npm run test:groq-config && npm run test:generation-contract && npm run test:deployment-config && npm run test:vfx && npm run test:project-file && npm run test:scenes && npm run test:advanced-toolkit && npm run test:combat-engine && npm run test:combo-library && npm run test:gif-encoder && npm run test:proportions && npm run test:audio-engine && npm run test:ai-review && npm run test:cloud-sync && npm run test:scene-quality && npm run test:sprite-sheet && npm run test:director-skills && npm run test:camera && npm run test:environment-motion && npm run test:media-pipeline",
     "test:syntax": "node scripts/test-source-syntax.cjs",
     "test:rig": "node scripts/test-rig-engine.cjs",
     "test:project": "node scripts/test-project-storage.cjs",
@@ -38,7 +38,11 @@
     "test:ai-review": "node scripts/test-ai-review-passes.cjs",
     "test:cloud-sync": "node scripts/test-cloud-sync.cjs",
     "test:scene-quality": "node scripts/test-scene-quality.cjs",
-    "test:sprite-sheet": "node scripts/test-sprite-sheet.cjs"
+    "test:sprite-sheet": "node scripts/test-sprite-sheet.cjs",
+    "test:director-skills": "node scripts/test-director-skills.cjs",
+    "test:camera": "node scripts/test-camera.cjs",
+    "test:environment-motion": "node scripts/test-environment-motion.cjs",
+    "test:media-pipeline": "node scripts/test-media-pipeline.cjs"
   },
   "dependencies": {
     "lucide-react": "1.92.0",

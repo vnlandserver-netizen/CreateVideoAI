@@ -84,7 +84,8 @@ Legacy beats without pose snapshots remain importable using deterministic heuris
 
 ## 6. Security invariants
 
-- `GROQ_API_KEY` must remain server-only. Never use `NEXT_PUBLIC_GROQ_API_KEY`.
+- `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `RUNWAYML_API_SECRET` and `ELEVENLABS_API_KEY` must remain server-only. Never use `NEXT_PUBLIC_` for provider secrets.
+- Image generation/editing uses OpenRouter Image API with `google/gemini-nano-banana-3`; Vision QA uses OpenRouter multimodal chat with `google/gemini-3.6-flash`. The live OpenRouter endpoint metadata for Nano Banana 3 advertises native `background` values (`auto`, `transparent`, `opaque`) and `input_references`; it does not advertise `output_format`. Send `background` only when the selected model is the known Nano Banana 3 default, and never send `output_format`. Image and Vision share `OPENROUTER_API_KEY`; no OpenAI API key is required.
 - Production AI routes fail closed without a valid non-placeholder `STICKFORGE_ACCESS_CODE`.
 - Access code is a simple shared deployment gate, not production multi-user auth, durable rate limiting or quotas.
 - Groq requests have bounded JSON bodies, model allowlist, Zod validation, 45-second upstream timeout and route `maxDuration=60`.

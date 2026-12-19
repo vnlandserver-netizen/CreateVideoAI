@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.4.2 — Final OpenRouter Image Contract Fix
+
+- Switch the default OpenRouter image/edit model to `google/gemini-nano-banana-3`, whose current endpoint capability metadata includes `input_references` and native `background` modes.
+- Send the native `background` parameter (`auto`, `opaque`, `transparent`) only when the configured image model is the known Nano Banana 3 endpoint; return an actionable 422 for a custom model that does not advertise support.
+- Do not send `output_format`, which is not in the endpoint capability metadata.
+- Remove `response_format: "b64_json"` from Image API requests. OpenRouter returns inline base64 by default when `response_format` is omitted.
+- Preserve native transparent output without an extra background-removal call or extra provider charge.
+- Keep the existing Vision default `google/gemini-3.6-flash` and shared server-side `OPENROUTER_API_KEY`.
+- Align the portable `.stickforge` exported app version, deployment regression test and provider documentation with `1.4.2`.
+- Verification: 28 deterministic regression suites and strict isolated core TypeScript check pass. Full Next.js dependency-backed typecheck/build and live provider calls remain unverified because npm registry access is blocked by `EAI_AGAIN` in this environment.
+
+## 1.4.1 — OpenRouter Media Provider Migration
+
+- Replace the former OpenAI image-generation and vision credentials with one server-side `OPENROUTER_API_KEY`.
+- Route concept image generation and image editing through OpenRouter's unified Image API using Gemini 3.1 Flash Image by default.
+- Send reference images through the documented `input_references` contract for iterative image editing.
+- Route rendered-frame Vision QA through OpenRouter multimodal Chat Completions using Gemini 3.6 Flash by default and a strict JSON Schema response format.
+- Update health readiness, environment examples, operator setup and regression checks; reject placeholder credentials consistently.
+- Preserve separate Runway video and ElevenLabs Foley credentials; Groq remains the storyboard provider.
+- No OpenAI API key is required by the application.
+- Verification: all 28 deterministic regression suites pass; whole-app Next.js build remains unverified until dependencies can be installed in a network-enabled environment.
+
 ## 1.1.5 — TypeScript cookie option typing hotfix
 
 - Fix the strict TypeScript build errors in `lib/supabase-server.ts`: preserve the `sameSite: "strict"` option as a string literal in both cookie option objects. This matches the `ResponseCookie` union accepted by Next.js and resolves the reported TS2345 errors for the access, refresh and expiry cookie writes/clears.

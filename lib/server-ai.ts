@@ -62,7 +62,13 @@ export async function callGroqJson(apiKey: string, model: GroqModel, system: str
     console.error("Groq auxiliary call failed:", response.status, typeof providerMessage === "string" ? providerMessage.slice(0, 240) : "Unknown error");
     throw new Error(response.status === 429 ? "Groq rate limit reached. Try again shortly." : "Groq could not complete the AI task. Check the selected model and API account.");
   }
-  const content = typeof payload === "object" && payload !== null ? (payload as { choices?: Array<{ message?: { content?: unknown } }> }).choices?.[0]?.message?.content : undefined;
+  const firstChoice = typeof payload === "object" && payload !== null
+    ? (payload as { choices?: Array<{ finish_reason?: unknown; message?: { content?: unknown } }> }).choices?.[0]
+    : undefined;
+  if (firstChoice?.finish_reason === "length") {
+    throw new Error("Groq reached the response token limit. Shorten the scene or reduce the requested detail, then try again.");
+  }
+  const content = firstChoice?.message?.content;
   if (typeof content !== "string" || !content.trim()) throw new Error("Groq returned an empty response.");
   try { return JSON.parse(content) as unknown; } catch { throw new Error("Groq returned invalid JSON. Try again."); }
 }
