@@ -28,6 +28,8 @@ function loadTs(relativePath) {
     if (request === "@/lib/rig-engine") return loadTs("lib/rig-engine.ts");
     if (request === "@/lib/rig-geometry") return loadTs("lib/rig-geometry.ts");
     if (request === "@/lib/combat-engine") return loadTs("lib/combat-engine.ts");
+    if (request === "@/lib/camera") return loadTs("lib/camera.ts");
+    if (request === "@/lib/environment-motion") return loadTs("lib/environment-motion.ts");
     if (request === "@/lib/types") return {};
     return require(request);
   };
@@ -36,7 +38,7 @@ function loadTs(relativePath) {
 }
 
 function makeCanvasCounter() {
-  const counts = { stroke: 0, fill: 0, ellipse: 0, arc: 0, lineTo: 0 };
+  const counts = { stroke: 0, fill: 0, ellipse: 0, arc: 0, lineTo: 0, fillRect: 0, strokeRect: 0, roundRect: 0 };
   const context = new Proxy({}, {
     get(target, property) {
       if (property === "createLinearGradient") return () => ({ addColorStop() {} });
@@ -64,12 +66,13 @@ const baseBeat = {
 const keyframes = engine.compileBeatsToKeyframes([baseBeat], 24);
 const baseline = makeCanvasCounter();
 renderAnimationFrameToCanvas(baseline.canvas, 18, 24, 0, [baseBeat], keyframes);
-const baselineMarks = baseline.counts.stroke + baseline.counts.fill + baseline.counts.ellipse + baseline.counts.arc + baseline.counts.lineTo;
+const countMarks = (counts) => Object.values(counts).reduce((sum, value) => sum + value, 0);
+const baselineMarks = countMarks(baseline.counts);
 
 for (const cue of ["speed-trail", "afterimage", "impact-burst", "block-sparks", "shockwave", "dust", "energy-aura", "slash-trail"]) {
   const sample = makeCanvasCounter();
   renderAnimationFrameToCanvas(sample.canvas, 18, 24, 0, [{ ...baseBeat, vfx: [cue] }], keyframes);
-  const marks = sample.counts.stroke + sample.counts.fill + sample.counts.ellipse + sample.counts.arc + sample.counts.lineTo;
+  const marks = countMarks(sample.counts);
   assert.ok(marks > baselineMarks, `${cue} must add visible Canvas drawing operations during its active window`);
 }
 
@@ -77,7 +80,17 @@ const miss = { ...baseBeat, targetActor: "none", reaction: "none", vfx: [] };
 const missKeys = engine.compileBeatsToKeyframes([miss], 24);
 const missCanvas = makeCanvasCounter();
 renderAnimationFrameToCanvas(missCanvas.canvas, 18, 24, 0, [{ ...miss, vfx: ["impact-burst"] }], missKeys);
-const missMarks = missCanvas.counts.stroke + missCanvas.counts.fill + missCanvas.counts.ellipse + missCanvas.counts.arc + missCanvas.counts.lineTo;
+const missMarks = countMarks(missCanvas.counts);
 assert.ok(missMarks > baselineMarks, "explicit visual impact cue can still render for a non-character/environment beat");
 
-console.log("VFX renderer tests passed (all eight supported cues produce Canvas drawing operations). ");
+
+for (const environment of ["desktop-world", "voxel-world"]) {
+  for (const type of ["cursor", "selection", "timeline", "brush", "eraser"]) {
+    const sample = makeCanvasCounter();
+    renderAnimationFrameToCanvas(sample.canvas, 18, 24, 0, [], keyframes, undefined, undefined, environment, [
+      { id: `prop-${type}`, type, x: 430, y: 300, width: 72, height: 52, color: "#37C8F0", label: type.toUpperCase() }
+    ]);
+    assert.ok(countMarks(sample.counts) > 0, `${environment} must render its ${type} prop without errors`);
+  }
+}
+console.log("Canvas renderer tests passed (all eight VFX cues, desktop/voxel environments and creator-tool props render). ");

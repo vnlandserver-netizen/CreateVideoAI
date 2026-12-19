@@ -34,7 +34,7 @@ assert.match(studio, /scheduleCombatAudio\(audioBus, audioEvents, 24, 0\.05\)/, 
 assert.doesNotMatch(studio, /scheduleCombatAudio\(audioBus, frameAudioEvents/, "Absolute SFX events must not be offset twice inside the frame loop.");
 assert.match(studio, /setTimeout\(resolve, 550\)/, "The export must preserve the full synthesized SFX tail after the final video frame.");
 assert.match(pkg.scripts?.test ?? "", /test:generation-contract/, "The test suite must include the AI-to-animation contract regression test.");
-assert.match(pkg.version ?? "", /^1\.1\.6$/, "The package must be versioned as the v1.1.6 Cloud Sync and session hardening release.");
+assert.match(pkg.version ?? "", /^1\.4\.2$/, "The package must be versioned as the v1.4.2 integrated AI media and perspective-camera release.");
 assert.match(pkg.scripts?.test ?? "", /test:project-file/, "The test suite must include portable project-file regression coverage.");
 assert.match(pkg.scripts?.test ?? "", /test:scenes/, "The test suite must include scene-management regression coverage.");
 assert.match(pkg.scripts?.test ?? "", /test:cloud-sync/, "The test suite must include Cloud Sync security/contract coverage.");

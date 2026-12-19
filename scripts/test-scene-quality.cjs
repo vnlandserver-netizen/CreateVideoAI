@@ -40,3 +40,15 @@ const intentionalMiss = analyzeSceneQuality({ id: "miss", title: "Intentional mi
 ] });
 assert.ok(!intentionalMiss.issues.some((issue) => issue.beatId === "missed-punch" && issue.category === "contact"), "an explicitly missed attack should not require an opponent hit reaction");
 console.log("Scene quality legacy-metadata and intentional-miss regressions passed.");
+
+const missingCameraCoverage = analyzeSceneQuality({ id: "camera-span", title: "Camera span", summary: "Camera keys skip the ending", durationFrames: 48, cameraKeyframes: [
+  { frame: 2, x: 480, y: 270, zoom: 1, roll: 0, shot: "wide", angle: "eye-level", move: "static" },
+  { frame: 40, x: 500, y: 270, zoom: 1.1, roll: 0, shot: "medium", angle: "eye-level", move: "track" }
+], beats: [] });
+assert.ok(missingCameraCoverage.issues.some((issue) => issue.category === "camera" && issue.problem.includes("first and final rendered frames")), "scene QA must report incomplete camera frame coverage");
+
+const mismatchedShotZoom = analyzeSceneQuality({ id: "shot-zoom", title: "Shot/zoom mismatch", summary: "Establishing wide shot accidentally zoomed in", durationFrames: 48, cameraKeyframes: [
+  { frame: 0, x: 480, y: 270, zoom: 1.8, roll: 0, shot: "wide", angle: "eye-level", move: "static" },
+  { frame: 47, x: 480, y: 270, zoom: 1.48, roll: 0, shot: "close-up", angle: "eye-level", move: "static" }
+], beats: [] });
+assert.ok(mismatchedShotZoom.issues.some((issue) => issue.category === "camera" && issue.problem.includes("wide shot at frame 0")), "scene QA must validate the establishing shot size/zoom pair as well as later camera keys");

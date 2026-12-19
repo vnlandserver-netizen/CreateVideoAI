@@ -11,6 +11,7 @@ function loadTs(relativePath) {
   const module = { exports: {} };
   new Function("require", "module", "exports", compiled)((name) => {
     if (name === "@/lib/beat-metadata") return loadTs("lib/beat-metadata.ts");
+    if (name === "@/lib/camera") return loadTs("lib/camera.ts");
     return require(name);
   }, module, module.exports);
   return module.exports;
@@ -23,7 +24,10 @@ const source = {
   durationSeconds: 99,
   characters: ["raze", "vector"],
   scenes: [
-    { id: "same", title: "One", durationFrames: 120, summary: "First", beats: [
+    { id: "same", title: "One", durationFrames: 120, summary: "First", cameraKeyframes: [
+      { frame: 0, x: 480, y: 270, zoom: 1, roll: 0, shot: "wide", angle: "eye-level", move: "static" },
+      { frame: 119, x: 500, y: 270, zoom: 1.2, roll: 0, shot: "medium", angle: "eye-level", move: "track" }
+    ], beats: [
       { id: "repeat", startFrame: -5, endFrame: 75, actor: "vector", action: "Punch", move: "dash", target: "raze", effect: "flash", impact: 4 },
       { id: "repeat", startFrame: 42, endFrame: 500, actor: "raze", action: "Block", move: "guard", target: "vector", effect: "sparks", impact: 2 }
     ] },
@@ -45,6 +49,10 @@ for (const seconds of [8, 12, 20, 30, 45, 60]) {
   assert.ok(normalized.scenes.every((scene) => scene.durationFrames >= 24));
   for (const scene of normalized.scenes) {
     assert.ok(scene.beats.length >= 2);
+    if (scene.cameraKeyframes.length >= 2) {
+      assert.equal(scene.cameraKeyframes[0].frame, 0, "camera timeline must retain its first rendered frame");
+      assert.equal(scene.cameraKeyframes.at(-1).frame, scene.durationFrames - 1, "camera timeline must scale to the last rendered frame");
+    }
     assert.equal(new Set(scene.beats.map((beat) => beat.id)).size, scene.beats.length);
     assert.ok(scene.beats.every((beat) => beat.startFrame >= 0 && beat.endFrame - beat.startFrame >= 3 && beat.endFrame <= scene.durationFrames), "every normalized beat must retain at least three frames for prep/action/recovery");
     assert.ok(scene.beats.every((beat) => beat.actionType && beat.targetActor && beat.reaction && beat.trajectory && Array.isArray(beat.vfx) && beat.sound), "normalization must enrich legacy beats with executable choreography metadata");

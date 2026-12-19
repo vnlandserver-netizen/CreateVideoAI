@@ -15,6 +15,16 @@ for (const joint of ["rootX", "rootY", "rootRotation", "headRotation", "torsoRot
   assert.ok(route.includes(`${joint}: { type: "number" }`), `AI pose schema must declare numeric ${joint}`);
 }
 assert.match(route, /targetActor[\s\S]*reaction[\s\S]*contactRatio/, "Combat beats must describe targets, reactions and contact timing");
+assert.match(route, /cameraKeyframes/, "AI generation must author an executable camera timeline");
+assert.match(route, /environmentProps/, "AI generation must author environment props");
+assert.match(route, /creator-vs-canvas desktop story/i, "AI generation must plan physical animator-tool interactions when requested");
+assert.match(preview, /prop.type === "cursor"/, "Canvas renderer must draw physical desktop cursor props");
+assert.match(preview, /prop.type === "selection"/, "Canvas renderer must draw selection-marquee props");
+assert.match(route, /buildDirectorSkillBrief\(directorSkills\)/, "Generation must apply the selected director skill packs");
+assert.match(preview, /applyCameraTransform\(ctx, camera, frame\)/, "Camera keys must be applied by the renderer");
+assert.match(preview, /drawEnvironmentProps\(ctx, environmentProps, beats, activeBeatRaw, frame, keyframes, characterProportions\)/, "Environment interactions must use the actor pose at contact time");
+assert.match(preview, /getPropActionDirection\(actorPoseAtContact\.rootX, propCenterX\)/, "Push and throw direction must be relative to the acting character, not screen center");
+assert.match(studio, /cameraKeyframes=\{activeScene\?\.cameraKeyframes\}/, "Live preview must receive the active scene camera plan");
 assert.match(route, /actor: \{ type: "string", enum: \["vector", "raze"\] \}/, "New AI generations must assign one primary acting fighter; legacy actor=both remains a migration-only format.");
 assert.match(route, /These are actual rig values consumed by the engine/, "The director prompt must instruct the model to emit executable rig data");
 assert.match(route, /never use actor=both in newly generated output/i, "The system prompt must match the single-primary-actor schema");
@@ -25,6 +35,11 @@ assert.match(preview, /progressToContact > 0\.18/, "Impact VFX must be gated aro
 assert.match(studio, /exportScenes\.map\(\(item\) => item\.scene\)/, "Full-film export must include every storyboard scene");
 assert.match(studio, /scheduleCombatAudio\(audioBus, audioEvents, 24, 0\.05\)/, "The full audio timeline must be scheduled once against the audio clock");
 assert.doesNotMatch(studio, /scheduleCombatAudio\(audioBus, frameAudioEvents/, "Do not reschedule absolute frame offsets from inside the render loop");
+assert.match(studio, /exportCanvas\.captureStream\(24\)/, "video capture must use a stable 24 FPS media clock to preserve audio synchronization");
+assert.match(studio, /dueFrame = Math\.min\(filmFrames, Math\.floor\(\(performance\.now\(\) - exportClockStart\) \/ frameDurationMs\)\)/, "the render loop must follow the 24 FPS wall clock and catch up when rendering is late");
+assert.match(studio, /skippedFrames \+= dueFrame - absoluteFrame/, "late rendering must skip overdue frames instead of stretching playback duration");
+assert.match(studio, /await new Promise<void>\(\(resolve\) => window\.setTimeout\(resolve, Math\.max\(0, waitMs\)\)\)/, "the export loop must yield to the browser even when rendering misses its frame deadline");
+assert.doesNotMatch(studio, /captureStream\(0\)|requestFrame\(\)/, "manual canvas frame timestamps must not drift away from the audio timeline under render load");
 
 assert.match(engine, /hasVisiblePoseChange\(targetCurrent, plannedResponse\)/, "a neutral AI target pose must not erase the generated physical reaction");
 assert.match(preview, /getRigGeometry\(attackerPose, attackerId, characterProportions\?\.\[attackerId\]\)/, "VFX contact points must use actual rig geometry");
@@ -40,6 +55,8 @@ for (const cue of ["speed-trail", "afterimage", "impact-burst", "block-sparks", 
 
 const regenBeatRoute = fs.readFileSync(path.join(root, "app/api/regenerate-beat/route.ts"), "utf8");
 assert.match(regenBeatRoute, /validated\.data\.actor === "vector" \? "raze" : "vector"/, "shot regeneration must validate against its newly selected actor");
+assert.match(regenBeatRoute, /environmentProps: scene\.environmentProps \?\? \[\]/, "beat regeneration must receive scene prop IDs so it cannot invent targets");
+assert.match(regenBeatRoute, /cameraKeyframes: scene\.cameraKeyframes \?\? \[\]/, "beat regeneration must receive the existing camera plan for camera-aware continuity");
 assert.doesNotMatch(regenBeatRoute, /original\.actor === "vector" \? "raze" : "vector"/, "shot regeneration must not validate against the old actor after switching attacker");
 assert.match(preview, /evaluateRigPose\(keyframes, "vector", ghostFrame, characterProportions\?\.vector\)/, "onion-skin VECTOR poses must use current proportions and foot-lock geometry");
 assert.match(preview, /evaluateRigPose\(keyframes, "raze", ghostFrame, characterProportions\?\.raze\)/, "onion-skin RAZE poses must use current proportions and foot-lock geometry");
@@ -53,6 +70,12 @@ assert.match(reviewSchemas, /actorPose: poseSchema\.optional\(\), targetPose: po
 assert.match(reviewSchemas, /rigKeyframes: z\.array\(reviewKeyframeSchema\)\.max\(64\)\.optional\(\)/, "AI requests must validate a bounded sample of manually edited rig keyframes");
 assert.match(studio, /rigKeyframes: sampleAiReviewKeyframes\(activeRigKeyframes\)/, "review and regeneration requests must include sampled current rig keyframes");
 assert.match(reviewRoute, /scene\.rigKeyframes/, "AI review agents must be instructed to inspect actual rig keyframes");
-assert.match(regenerateSceneRoute, /rigKeyframes as current manual pose references/, "scene regeneration must use current manual rig poses as continuity references");
+assert.match(reviewRoute, /z\.infer<typeof sceneReviewResultSchema>/, "review issue types must stay aligned with the Zod categories, including camera and environment");
+assert.match(regenerateSceneRoute, /Inspect supplied rigKeyframes and the existing camera plan/, "scene regeneration must use current manual rig poses as continuity references");
 
-console.log("AI generation contract passed (strict AI pose schema, actor/target reaction, VFX renderer and full-film audio timeline).");
+assert.match(studio, /SHOT_ZOOM\[shot\]/, "Shot size changes must update actual focal zoom");
+assert.match(studio, /scene-environment/, "The editor must allow environment switching after generation");
+console.log("AI generation contract passed (director skills, camera timeline, environment renderer and full-film audio timeline).");
+
+assert.match(fs.readFileSync(path.join(root, "lib/server-ai.ts"), "utf8"), /finish_reason === "length"/, "auxiliary AI calls must report token-truncated output clearly");
+assert.match(fs.readFileSync(path.join(root, "app/api/generate/route.ts"), "utf8"), /finish_reason === "length"/, "storyboard generation must report token-truncated output clearly");
