@@ -17,7 +17,13 @@ function loadTs(relativePath) {
   return module.exports;
 }
 
-const { normalizeStoryboardDuration } = loadTs("lib/storyboard-normalizer.ts");
+const { normalizeStoryboardDuration, normalizeGenerationDurationSeconds } = loadTs("lib/storyboard-normalizer.ts");
+assert.equal(normalizeGenerationDurationSeconds(6.67), 8, "sub-minimum edited projects must map to the generation API minimum");
+assert.equal(normalizeGenerationDurationSeconds(12.4), 12, "generation durations must round to the nearest whole second");
+assert.equal(normalizeGenerationDurationSeconds(12.6), 13, "generation durations must round upward when the fraction is at least one half");
+assert.equal(normalizeGenerationDurationSeconds(78), 60, "generation durations must respect the API maximum");
+assert.equal(normalizeGenerationDurationSeconds(Number.NaN), 20, "invalid UI duration state must fall back to the safe default");
+
 const source = {
   title: "Duration test",
   logline: "A test storyboard with scene durations that do not match the user request.",
@@ -54,7 +60,7 @@ for (const seconds of [8, 12, 20, 30, 45, 60]) {
       assert.equal(scene.cameraKeyframes.at(-1).frame, scene.durationFrames - 1, "camera timeline must scale to the last rendered frame");
     }
     assert.equal(new Set(scene.beats.map((beat) => beat.id)).size, scene.beats.length);
-    assert.ok(scene.beats.every((beat) => beat.startFrame >= 0 && beat.endFrame - beat.startFrame >= 3 && beat.endFrame <= scene.durationFrames), "every normalized beat must retain at least three frames for prep/action/recovery");
+    assert.ok(scene.beats.every((beat) => beat.startFrame >= 0 && beat.endFrame - beat.startFrame >= 8 && beat.endFrame <= scene.durationFrames), "every normalized beat must retain at least eight frames for readable multi-phase choreography");
     assert.ok(scene.beats.every((beat) => beat.actionType && beat.targetActor && beat.reaction && beat.trajectory && Array.isArray(beat.vfx) && beat.sound), "normalization must enrich legacy beats with executable choreography metadata");
     for (let index = 1; index < scene.beats.length; index += 1) {
       assert.ok(scene.beats[index].startFrame >= scene.beats[index - 1].endFrame, "beats must not overlap after normalization");

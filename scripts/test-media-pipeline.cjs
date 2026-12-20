@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const ts = require("typescript");
 
 const root = path.join(__dirname, "..");
 const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
@@ -10,6 +11,7 @@ const imageEditRoute = read("app/api/media/image/edit/route.ts");
 const videoRoute = read("app/api/media/video/route.ts");
 const videoTaskRoute = read("app/api/media/video/[taskId]/route.ts");
 const soundRoute = read("app/api/media/sound/route.ts");
+const boundedResponse = read("lib/bounded-response.ts");
 const visionRoute = read("app/api/media/vision/route.ts");
 const panel = read("components/media-generation-panel.tsx");
 const audioTimeline = read("components/audio-timeline.tsx");
@@ -58,6 +60,9 @@ assert.match(videoTaskRoute, /redirect: "error"/, "video output proxy must not f
 assert.match(videoTaskRoute, /180 \* 1024 \* 1024/, "video download size must be capped server-side");
 assert.match(soundRoute, /eleven_text_to_sound_v3/, "Foley generation must use SFX v3");
 assert.match(soundRoute, /3 \* 1024 \* 1024/, "Foley output must remain below Vercel's default function response size limit");
+assert.match(soundRoute, /readBoundedResponseBytes\(response, 3 \* 1024 \* 1024\)/, "Foley output must be streamed through a hard memory bound");
+assert.doesNotMatch(soundRoute, /response\.arrayBuffer\(\)/, "Foley route must not buffer an unbounded provider response before checking its size");
+assert.match(boundedResponse, /totalBytes > maxBytes/, "upstream bytes must be counted even if Content-Length is absent or incorrect");
 assert.match(visionRoute, /openrouter\.ai\/api\/v1\/chat\/completions/, "Vision QA must use OpenRouter multimodal chat completions");
 assert.match(visionRoute, /image_url/, "Vision QA must inspect real rendered frame images");
 assert.match(visionRoute, /google\/gemini-3\.6-flash/, "Vision QA must default to Gemini multimodal model through OpenRouter");
@@ -85,4 +90,44 @@ assert.match(health, /isMediaCredentialConfigured\(process\.env\.RUNWAYML_API_SE
 assert.match(health, /isMediaCredentialConfigured\(process\.env\.ELEVENLABS_API_KEY\)/, "health must reject placeholder ElevenLabs credentials");
 const legacyCredentialName = ["OPEN", "AI_API_KEY"].join("");
 assert.ok(![imageRoute, imageEditRoute, visionRoute, health, mediaServer].join("\n").includes(legacyCredentialName), "media image and vision pipelines must not require the former image-provider credential");
-console.log("Media pipeline tests passed (OpenRouter Gemini image/edit with native transparent-background support, Gemini vision, Runway video, ElevenLabs Foley, access-code protection and provider readiness).");
+function loadTs(relativePath) {
+  const source = fs.readFileSync(path.join(root, relativePath), "utf8");
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
+  }).outputText;
+  const module = { exports: {} };
+  new Function("module", "exports", compiled)(module, module.exports);
+  return module.exports;
+}
+
+(async () => {
+  const { readBoundedResponseBytes } = loadTs("lib/bounded-response.ts");
+  const normal = await readBoundedResponseBytes(new Response(new Uint8Array(256)), 1024);
+  assert.equal(normal.ok, true, "small provider responses should be returned");
+  assert.equal(normal.bytes.length, 256);
+
+  const knownOversize = await readBoundedResponseBytes(new Response(new Uint8Array(16), { headers: { "content-length": "2048" } }), 1024);
+  assert.deepEqual(knownOversize, { ok: false, reason: "too-large" }, "declared oversized responses should be rejected before reading");
+
+  let upstreamCancelled = false;
+  const streamedOversize = new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(700));
+      controller.enqueue(new Uint8Array(400));
+      // Deliberately keep the upstream open: the reader must cancel it at the cap.
+    },
+    cancel() { upstreamCancelled = true; }
+  }));
+  const rejectedStream = await readBoundedResponseBytes(streamedOversize, 1024);
+  assert.deepEqual(rejectedStream, { ok: false, reason: "too-large" }, "streamed responses must be rejected once actual bytes exceed the cap");
+  assert.equal(upstreamCancelled, true, "oversized upstream streams must be cancelled as soon as the cap is crossed");
+
+  const unavailable = await readBoundedResponseBytes(new Response(null), 1024);
+  assert.deepEqual(unavailable, { ok: false, reason: "unavailable" }, "missing provider bodies should be rejected");
+  await assert.rejects(readBoundedResponseBytes(new Response(null), 0), RangeError, "invalid size bounds should fail closed");
+
+  console.log("Media pipeline tests passed (OpenRouter image/edit, Gemini vision, Runway video, bounded ElevenLabs Foley streaming, access-code protection and provider readiness).");
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

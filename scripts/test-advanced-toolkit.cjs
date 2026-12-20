@@ -12,13 +12,14 @@ function loadTs(relative, exports, mocks = {}) {
   vm.runInNewContext(js, sandbox, { filename: relative });
   return exports.reduce((acc, key) => (acc[key] = module.exports[key], acc), {});
 }
-const rig = loadTs("lib/rig-engine.ts", ["DEFAULT_RIG_POSES"], { "@/lib/beat-metadata": { normalizeBeatMetadata: (beat) => beat }, "@/lib/rig-geometry": { applyFootLocks: (pose) => pose } });
+const rig = loadTs("lib/rig-engine.ts", ["DEFAULT_RIG_POSES"], { "@/lib/beat-metadata": { normalizeBeatMetadata: (beat) => beat }, "@/lib/rig-geometry": { applyFootLocks: (pose) => pose, getRigGeometry() { return {}; }, solveArmToTarget(pose) { return pose; }, solveLegToTarget(pose) { return pose; } }, "@/lib/motion-engine": {}, "@/lib/combat-engine": { detectCombatContact() { return null; } } });
 const toolkit = loadTs("lib/animation-toolkit.ts", ["createPosePreset", "createBezierMotionCurve", "createWalkCycleKeyframes"], { "@/lib/types": {}, "@/lib/rig-engine": rig });
 const { createPosePreset, createBezierMotionCurve, createWalkCycleKeyframes } = toolkit;
 const guard = createPosePreset("vector", "guard");
 assert.ok(guard.leftUpperArm !== rig.DEFAULT_RIG_POSES.vector.leftUpperArm);
 assert.equal(guard.rootX, rig.DEFAULT_RIG_POSES.vector.rootX);
 assert.equal(createBezierMotionCurve("vector", "arc").type, "bezier");
+assert.ok(createBezierMotionCurve("vector", "dash", -1).control1X < 0, "motion curves must follow the pose facing after fighters cross");
 const walk = createWalkCycleKeyframes("vector", 10, rig.DEFAULT_RIG_POSES.vector, (() => { let i = 0; return () => `k${++i}`; })());
 assert.equal(walk.length, 5);
 assert.equal(walk[0].frame, 10);

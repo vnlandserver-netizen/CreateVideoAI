@@ -68,4 +68,19 @@ const whiffWithoutTarget = normalizeBeatMetadata({
 assert.equal(whiffWithoutTarget.targetActor, "none", "an explicit whiff may remain without a target actor");
 assert.equal(whiffWithoutTarget.reaction, "none", "an explicit whiff should not fabricate a hit reaction");
 
+
+const aerialPunchInference = normalizeBeatMetadata({
+  id: "aerial-punch-inference", startFrame: 0, endFrame: 18, actor: "vector",
+  action: "Aerial punch", move: "midair jab", target: "raze chest", effect: "impact flash", impact: 3
+});
+assert.equal(aerialPunchInference.actionType, "attack", "aerial punch language must infer an attack, not generic movement");
+assert.equal(aerialPunchInference.trajectory, "direct", "aerial descriptor alone must not force a jump trajectory");
+assert.equal(aerialPunchInference.reaction, "recoil", "a real aerial punch must retain its visible target reaction");
+const aerialKickInference = normalizeBeatMetadata({
+  id: "aerial-kick-inference", startFrame: 0, endFrame: 18, actor: "vector",
+  action: "Aerial kick", move: "midair roundhouse", target: "raze torso", effect: "impact flash", impact: 4
+});
+assert.equal(aerialKickInference.actionType, "attack", "aerial kick language must infer an attack");
+assert.equal(aerialKickInference.trajectory, "sweep", "aerial kick must retain its kick arc instead of turning into a jump");
+
 console.log("Beat metadata tests passed (legacy inference, non-interactive stance and safe target normalization).");

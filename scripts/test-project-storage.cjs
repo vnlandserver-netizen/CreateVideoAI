@@ -36,6 +36,26 @@ const base = {
   projectName: "Project", idea: "Fight idea", durationSeconds: 20, intensity: "extreme", model: "openai/gpt-oss-20b", speed: "fast"
 };
 
+
+const { deleteSceneAt } = loadTs("lib/scene-tools.ts");
+const fractionalSceneSet = structuredClone(base.storyboard.scenes[0]);
+const firstFractionalScene = { ...structuredClone(fractionalSceneSet), id: "scene-short", durationFrames: 32,
+  beats: [{ ...structuredClone(fractionalSceneSet.beats[0]), id: "short-beat-a", startFrame: 0, endFrame: 16 },
+    { ...structuredClone(fractionalSceneSet.beats[1]), id: "short-beat-b", startFrame: 16, endFrame: 31 }] };
+const secondFractionalScene = { ...structuredClone(fractionalSceneSet), id: "scene-mid-a", durationFrames: 80,
+  beats: [{ ...structuredClone(fractionalSceneSet.beats[0]), id: "mid-a-beat-a", startFrame: 0, endFrame: 40 },
+    { ...structuredClone(fractionalSceneSet.beats[1]), id: "mid-a-beat-b", startFrame: 40, endFrame: 79 }] };
+const thirdFractionalScene = { ...structuredClone(secondFractionalScene), id: "scene-mid-b",
+  beats: secondFractionalScene.beats.map((beat, index) => ({ ...beat, id: `mid-b-${index}` })) };
+const deletionSource = { ...base.storyboard, scenes: [firstFractionalScene, secondFractionalScene, thirdFractionalScene], durationSeconds: 8 };
+const deletionResult = deleteSceneAt(deletionSource, 0);
+assert.equal(deletionResult.ok, true, "deleting a scene should succeed");
+assert.equal(deletionResult.storyboard.durationSeconds, 160 / 24, "scene deletion must retain the exact remaining frame duration");
+const autosavedAfterDelete = { ...base, storyboard: deletionResult.storyboard, durationSeconds: deletionResult.storyboard.durationSeconds };
+const reloadedAfterDelete = parseSavedProject(JSON.stringify(autosavedAfterDelete));
+assert.ok(reloadedAfterDelete, "a scene deletion must remain loadable from local autosave after refresh");
+assert.equal(reloadedAfterDelete.storyboard.durationSeconds, 160 / 24, "reloaded project must preserve the post-delete frame duration");
+
 const parsed = parseSavedProject(JSON.stringify(base));
 assert.ok(parsed, "valid project should load");
 assert.equal(parsed.storyboard.scenes.length, 1);
@@ -56,6 +76,10 @@ assert.equal(poseSnapshotParsed.storyboard.scenes[0].beats[0].targetPose.rootX, 
 const invalidAiPose = structuredClone(poseSnapshotProject);
 invalidAiPose.storyboard.scenes[0].beats[0].actorPose.rootX = 1e9;
 assert.equal(parseSavedProject(JSON.stringify(invalidAiPose)), null, "out-of-bounds AI rig pose snapshots should be rejected");
+
+const invalidCombatStyle = structuredClone(base);
+invalidCombatStyle.storyboard.scenes[0].beats[0].combatStyle = "teleporting";
+assert.equal(parseSavedProject(JSON.stringify(invalidCombatStyle)), null, "unknown combat styles must be rejected during project restore");
 
 const legacy = structuredClone(base);
 delete legacy.storyboard.characters;
@@ -78,7 +102,19 @@ assert.equal(parseSavedProject(JSON.stringify(overlappingBeats)), null, "overlap
 const fractionalProjectDuration = structuredClone(base);
 fractionalProjectDuration.storyboard.scenes[0].durationFrames = 121;
 fractionalProjectDuration.storyboard.scenes[0].beats[1].endFrame = 120;
-assert.equal(parseSavedProject(JSON.stringify(fractionalProjectDuration)), null, "non-whole-second project totals should be rejected");
+const fractionalProjectParsed = parseSavedProject(JSON.stringify(fractionalProjectDuration));
+assert.ok(fractionalProjectParsed, "valid 24-FPS projects may end on fractional-second durations");
+assert.equal(fractionalProjectParsed.durationSeconds, 121 / 24, "project duration must be derived precisely from the total frame count");
+
+const missingPropLabel = structuredClone(base);
+missingPropLabel.storyboard.scenes[0].environmentProps = [{ id: "prop-1", type: "crate", x: 400, y: 390, width: 80, height: 80, color: "#778899" }];
+const propLabelParsed = parseSavedProject(JSON.stringify(missingPropLabel));
+assert.ok(propLabelParsed, "optional environment prop labels must not invalidate a project");
+
+const missingEnvironmentTarget = structuredClone(base);
+missingEnvironmentTarget.storyboard.scenes[0].beats[0].environmentAction = "push";
+missingEnvironmentTarget.storyboard.scenes[0].beats[0].environmentTargetId = "missing-prop";
+assert.equal(parseSavedProject(JSON.stringify(missingEnvironmentTarget)), null, "environment interactions must not restore with a missing target prop");
 assert.equal(parseSavedProject("{"), null, "malformed JSON should be rejected");
 assert.equal(parseSavedProject(JSON.stringify({ storyboard: { scenes: [] } })), null, "empty scenes should be rejected");
 assert.equal(parseSavedProject(" ".repeat(MAX_PROJECT_JSON_BYTES + 1)), null, "oversized local project should be rejected before JSON parsing");

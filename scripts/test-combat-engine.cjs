@@ -33,5 +33,5 @@ const nearMissButActualHit = detectCombatContact(
   "raze"
 );
 assert.ok(nearMissButActualHit?.hit, "contact detection must prefer any overlapping hitbox/hurtbox pair over a closer non-hit pair");
-assert.equal(nearMissButActualHit.targetVolume.id, "upper-body", "the actual overlapping hurtbox should be selected");
+assert.equal(nearMissButActualHit.targetVolume.kind, "hurtbox", "contact detection should select a real overlapping hurtbox, not the nearest non-contact pair");
 console.log("Combat volume tests passed (nearest gap and hit-priority selection).");

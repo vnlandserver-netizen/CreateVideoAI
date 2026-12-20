@@ -33,13 +33,22 @@ const project = {
   },
   projectName: "VECTOR vs RAZE — Opening", idea: "Original action", durationSeconds: 5, intensity: "extreme", model: "openai/gpt-oss-20b", speed: "fast"
 };
-const serialized = projectFile.serializeProjectFile(project, "1.4.2", "2026-12-18T00:00:00.000Z");
+const serialized = projectFile.serializeProjectFile(project, "2.1.2", "2026-12-18T00:00:00.000Z");
 assert.ok(serialized, "valid project serializes");
 const parsed = projectFile.parseProjectFile(serialized);
 assert.equal(parsed.ok, true);
 assert.equal(parsed.project.projectName, project.projectName);
 assert.equal(parsed.schemaVersion, 1);
 assert.equal(parsed.legacy, false);
+const fractionalProject = structuredClone(project);
+fractionalProject.storyboard.scenes[0].durationFrames = 121;
+fractionalProject.storyboard.scenes[0].beats[1].endFrame = 120;
+fractionalProject.storyboard.durationSeconds = 121 / 24;
+const fractionalExport = projectFile.serializeProjectFile(fractionalProject, "2.1.3", "2026-12-20T00:00:00.000Z");
+assert.ok(fractionalExport, "frame-accurate fractional-second projects must export");
+const fractionalImport = projectFile.parseProjectFile(fractionalExport);
+assert.equal(fractionalImport.ok, true, "fractional-second project files must import");
+assert.equal(fractionalImport.project.durationSeconds, 121 / 24, "fractional project duration must survive portable export/import");
 assert.equal(projectFile.projectFilename("VECTOR vs RAZE — Opening"), "vector-vs-raze-opening.stickforge");
 assert.equal(projectFile.parseProjectFile("{").ok, false, "malformed JSON must fail");
 assert.equal(projectFile.parseProjectFile(JSON.stringify({ format: "stickforge-project", schemaVersion: 999 })).ok, false, "future schema must fail explicitly");

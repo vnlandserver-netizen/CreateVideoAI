@@ -25,6 +25,7 @@ function loadTs(relativePath) {
     if (request === "react") return ReactStub;
     if (request === "react/jsx-runtime") return jsxRuntimeStub;
     if (request === "@/lib/beat-metadata") return loadTs("lib/beat-metadata.ts");
+    if (request === "@/lib/motion-engine") return loadTs("lib/motion-engine.ts");
     if (request === "@/lib/rig-engine") return loadTs("lib/rig-engine.ts");
     if (request === "@/lib/rig-geometry") return loadTs("lib/rig-geometry.ts");
     if (request === "@/lib/combat-engine") return loadTs("lib/combat-engine.ts");

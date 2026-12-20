@@ -28,8 +28,10 @@ assert.match(studio, /cameraKeyframes=\{activeScene\?\.cameraKeyframes\}/, "Live
 assert.match(route, /actor: \{ type: "string", enum: \["vector", "raze"\] \}/, "New AI generations must assign one primary acting fighter; legacy actor=both remains a migration-only format.");
 assert.match(route, /These are actual rig values consumed by the engine/, "The director prompt must instruct the model to emit executable rig data");
 assert.match(route, /never use actor=both in newly generated output/i, "The system prompt must match the single-primary-actor schema");
-assert.match(engine, /applyPlannedPose\(actionPose\([\s\S]*beat\.actorPose/, "AI actor poses must be consumed by the keyframe compiler");
-assert.match(engine, /const plannedResponse = applyPlannedPose\(heuristicResponse, beat\.targetPose\)/, "AI target reaction poses must be consumed by the keyframe compiler");
+assert.match(engine, /beat\.actorPose \? applyPlannedPose\(heuristic, beat\.actorPose\)/, "AI actor poses must be consumed by the keyframe compiler before physical contact fitting");
+assert.match(engine, /beat\.targetPose \? applyPlannedPose\(heuristicResponse, beat\.targetPose\)/, "AI target reaction poses must be consumed by the keyframe compiler");
+assert.match(route, /combatStyle: \{ type: "string", enum: \["martial-arts", "speedster", "aerial", "heavy", "weapon", "energy", "tactical", "environmental"\] \}/, "AI generation must assign an explicit combat archetype");
+assert.match(route, /Do not repeat the same attack geometry/, "AI combat brief must require variation in action geometry");
 assert.match(preview, /drawVfxCue\(ctx, cue/, "Canvas renderer must actually dispatch the generated VFX cues");
 assert.match(preview, /progressToContact > 0\.18/, "Impact VFX must be gated around the beat contact moment");
 assert.match(studio, /exportScenes\.map\(\(item\) => item\.scene\)/, "Full-film export must include every storyboard scene");
@@ -75,7 +77,12 @@ assert.match(regenerateSceneRoute, /Inspect supplied rigKeyframes and the existi
 
 assert.match(studio, /SHOT_ZOOM\[shot\]/, "Shot size changes must update actual focal zoom");
 assert.match(studio, /scene-environment/, "The editor must allow environment switching after generation");
-console.log("AI generation contract passed (director skills, camera timeline, environment renderer and full-film audio timeline).");
+
+const durationNormalizerSource = fs.readFileSync(path.join(root, "lib/storyboard-normalizer.ts"), "utf8");
+assert.match(durationNormalizerSource, /export function normalizeGenerationDurationSeconds/, "The client must normalize edited project lengths before calling the integer-only generation API.");
+assert.match(studio, /normalizeGenerationDurationSeconds\(durationSeconds\)/, "Generation must send a valid whole-second duration even when an edited project ends on a partial second.");
+
+console.log("AI generation contract passed (director skills, camera timeline, environment renderer, full-film audio timeline and duration normalization).");
 
 assert.match(fs.readFileSync(path.join(root, "lib/server-ai.ts"), "utf8"), /finish_reason === "length"/, "auxiliary AI calls must report token-truncated output clearly");
 assert.match(fs.readFileSync(path.join(root, "app/api/generate/route.ts"), "utf8"), /finish_reason === "length"/, "storyboard generation must report token-truncated output clearly");
