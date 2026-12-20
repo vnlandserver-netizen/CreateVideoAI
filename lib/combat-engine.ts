@@ -27,10 +27,13 @@ export function detectCombatContact(
   hitRadius = 24,
   hurtRadius = 26,
   attackerProportions?: CharacterProportions,
-  targetProportions?: CharacterProportions
+  targetProportions?: CharacterProportions,
+  allowedAttackVolumes?: readonly string[]
 ): CombatContact | null {
   if (attacker === target) return null;
-  const hits = buildCombatVolumes(attackerPose, attacker, hitRadius, hurtRadius, attackerProportions).filter((volume) => volume.kind === "hitbox");
+  const allowed = allowedAttackVolumes ? new Set(allowedAttackVolumes) : null;
+  const hits = buildCombatVolumes(attackerPose, attacker, hitRadius, hurtRadius, attackerProportions)
+    .filter((volume) => volume.kind === "hitbox" && (!allowed || allowed.has(volume.id)));
   const hurts = buildCombatVolumes(targetPose, target, hitRadius, hurtRadius, targetProportions).filter((volume) => volume.kind === "hurtbox");
   let nearestGap: CombatContact | null = null;
   let nearestHit: CombatContact | null = null;

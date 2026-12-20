@@ -1,6 +1,8 @@
 import type { AnimationBeat, CharacterId, CharacterProportions, EasingName, FootLocks, ReactionType, RigKeyframe, RigPose } from "@/lib/types";
 import { normalizeBeatMetadata } from "@/lib/beat-metadata";
-import { applyFootLocks } from "@/lib/rig-geometry";
+import { detectCombatContact } from "@/lib/combat-engine";
+import { applyFootLocks, getRigGeometry, solveArmToTarget, solveLegToTarget } from "@/lib/rig-geometry";
+import { classifyCombatStyle, classifyMotionFamily, createAnticipationPose, createFollowThroughPose, createGuardIdlePose, createGuardPose, createMotionPhaseFrames, createRecoveryPose, isActionPoseMeaningful, isRangedBeat, motionPathCurve } from "@/lib/motion-engine";
 
 export const FPS = 24;
 export const CANVAS_WIDTH = 960;
@@ -9,18 +11,20 @@ export const FLOOR_Y = 416;
 
 export const DEFAULT_RIG_POSES: Record<CharacterId, RigPose> = {
   vector: {
-    rootX: 315, rootY: FLOOR_Y, rootRotation: 0, headRotation: 0, torsoRotation: 0,
+    rootX: 365, rootY: FLOOR_Y, rootRotation: 0, headRotation: 0, torsoRotation: 0,
     leftUpperArm: -54, leftForearm: -24, rightUpperArm: 58, rightForearm: 28,
     leftThigh: -18, leftShin: -8, rightThigh: 22, rightShin: 12
   },
   raze: {
-    rootX: 665, rootY: FLOOR_Y, rootRotation: 0, headRotation: 0, torsoRotation: 0,
+    rootX: 595, rootY: FLOOR_Y, rootRotation: 0, headRotation: 0, torsoRotation: 0,
     leftUpperArm: -58, leftForearm: -28, rightUpperArm: 54, rightForearm: 24,
     leftThigh: -22, leftShin: -12, rightThigh: 18, rightShin: 8
   }
 };
 
-export const RIG_JOINTS: Array<{ key: keyof RigPose; label: string; min: number; max: number; unit: "deg" | "px" }> = [
+type RigNumericKey = Exclude<keyof RigPose, "facing" | "deformX" | "deformY">;
+
+export const RIG_JOINTS: Array<{ key: RigNumericKey; label: string; min: number; max: number; unit: "deg" | "px" }> = [
   { key: "rootX", label: "Root X", min: 80, max: 880, unit: "px" },
   { key: "rootY", label: "Root Y", min: 250, max: 460, unit: "px" },
   { key: "rootRotation", label: "Root rotation", min: -65, max: 65, unit: "deg" },
@@ -50,7 +54,7 @@ export function applyEasing(progress: number, easing: EasingName): number {
   }
 }
 
-const ANGLE_KEYS = new Set<keyof RigPose>([
+const ANGLE_KEYS = new Set<RigNumericKey>([
   "rootRotation", "headRotation", "torsoRotation",
   "leftUpperArm", "leftForearm", "rightUpperArm", "rightForearm",
   "leftThigh", "leftShin", "rightThigh", "rightShin"
@@ -62,13 +66,48 @@ function shortestAngleLerp(from: number, to: number, progress: number): number {
 }
 
 export function interpolatePose(from: RigPose, to: RigPose, progress: number): RigPose {
-  const output = {} as RigPose;
+  const output = { ...from };
   const t = clamp(progress, 0, 1);
-  (Object.keys(from) as Array<keyof RigPose>).forEach((key) => {
+  for (const joint of RIG_JOINTS) {
+    const key = joint.key;
     output[key] = ANGLE_KEYS.has(key)
       ? shortestAngleLerp(from[key], to[key], t)
       : lerp(from[key], to[key], t);
-  });
+  }
+  output.deformX = lerp(from.deformX ?? 1, to.deformX ?? 1, t);
+  output.deformY = lerp(from.deformY ?? 1, to.deformY ?? 1, t);
+  // Facing is a discrete anatomical orientation, not an angle to interpolate.
+  // Switch at the midpoint so the model never collapses through a front-facing pose.
+  const facing = t < 0.5 ? from.facing : to.facing ?? from.facing;
+  if (facing === 1 || facing === -1) output.facing = facing;
+  else delete output.facing;
+  return output;
+}
+
+
+/**
+ * Generated action keys enable restrained overlapping action. The pelvis/root leads;
+ * torso, limbs and head follow with small normalized delays. At t=1 every group
+ * reaches the authored destination exactly, so keyframe continuity is preserved.
+ */
+export function interpolatePoseWithOverlap(from: RigPose, to: RigPose, progress: number): RigPose {
+  const t = clamp(progress, 0, 1);
+  const output = interpolatePose(from, to, t);
+  const delayed = (delay: number) => clamp((t - delay) / (1 - delay), 0, 1);
+  const torsoT = delayed(0.025);
+  const limbT = delayed(0.055);
+  const headT = delayed(0.095);
+  output.rootRotation = shortestAngleLerp(from.rootRotation, to.rootRotation, torsoT);
+  output.torsoRotation = shortestAngleLerp(from.torsoRotation, to.torsoRotation, torsoT);
+  output.headRotation = shortestAngleLerp(from.headRotation, to.headRotation, headT);
+  for (const key of ["leftUpperArm", "leftForearm", "rightUpperArm", "rightForearm"] as const) {
+    output[key] = shortestAngleLerp(from[key], to[key], limbT);
+  }
+  for (const key of ["leftThigh", "leftShin", "rightThigh", "rightShin"] as const) {
+    output[key] = shortestAngleLerp(from[key], to[key], delayed(0.035));
+  }
+  output.deformX = lerp(from.deformX ?? 1, to.deformX ?? 1, torsoT);
+  output.deformY = lerp(from.deformY ?? 1, to.deformY ?? 1, torsoT);
   return output;
 }
 
@@ -83,9 +122,10 @@ function evaluateFootLocks(left: RigKeyframe, right: RigKeyframe | null, progres
     if (progress >= 1 && right?.footLocks && key in right.footLocks) {
       output[key] = to ?? null;
     } else if (from) {
-      output[key] = to
-        ? { x: lerp(from.x, to.x, progress), y: lerp(from.y, to.y, progress) }
-        : { ...from };
+      // Foot anchors are world-space contacts, not animated points. Keep the old
+      // planted position for the whole interval; a new anchor becomes active only
+      // at the destination keyframe after the previous foot has completed its step.
+      output[key] = { ...from };
     } else if (progress >= 1 && to) {
       output[key] = { ...to };
     }
@@ -123,7 +163,9 @@ export function evaluateRigPose(keyframes: RigKeyframe[], actor: CharacterId, fr
   }
   const rawProgress = (frame - left.frame) / (right.frame - left.frame);
   const eased = applyEasing(rawProgress, right.easing);
-  const pose = interpolatePose(left.pose, right.pose, eased);
+  const pose = right.overlap
+    ? interpolatePoseWithOverlap(left.pose, right.pose, eased)
+    : interpolatePose(left.pose, right.pose, eased);
   if (right.motionCurve?.type === "bezier") {
     const curve = right.motionCurve;
     const t = eased;
@@ -149,23 +191,36 @@ function actionPose(
   targetPose: RigPose | null
 ): RigPose {
   const metadata = normalizeBeatMetadata(beat);
+  const style = classifyCombatStyle(beat);
+  const family = classifyMotionFamily(beat);
   const action = `${beat.action} ${beat.move}`.toLowerCase();
   const pose = clonePose(current);
-  const facing = targetPose ? (targetPose.rootX >= current.rootX ? 1 : -1) : actor === "vector" ? 1 : -1;
+  const facing = targetPose ? (targetPose.rootX >= current.rootX ? 1 : -1) : current.facing ?? (actor === "vector" ? 1 : -1);
+  pose.facing = facing;
   const frontArm = facing > 0 ? "right" : "left";
   const rearArm = facing > 0 ? "left" : "right";
   const frontLeg = facing > 0 ? "right" : "left";
   const rearLeg = facing > 0 ? "left" : "right";
   const power = clamp(beat.impact, 1, 5);
-  const isDash = metadata.trajectory === "dash" || /dash|rush|burst|charge|overdrive|lunge/.test(action);
+  const isAttack = metadata.actionType === "attack" || metadata.actionType === "clash"
+    || /\b(punch|kick|sweep|knee|stomp|strike|slash|smash|uppercut|attack|jab|hook|cross)\b/.test(action);
+  const isDash = metadata.trajectory === "dash" || /\b(dash|rush|burst|charge|overdrive|lunge|sprint|blink)\b/.test(action);
+  const isDashMovement = isDash && !isAttack;
   const isDodge = metadata.trajectory === "backstep" || /dodge|evade|duck|slide|slip|roll/.test(action);
   const isKick = /kick|sweep|knee|stomp/.test(action) || metadata.trajectory === "sweep";
+  const isUppercut = /\b(uppercut|rising (?:punch|strike))\b/.test(action);
   const isDefense = metadata.actionType === "defense" || /block|guard|parry|deflect/.test(action);
-  const isJump = metadata.trajectory === "jump" || /jump|air|aerial|leap|rising/.test(action);
+  // An aerial combat style describes how a fighter attacks; it does not mean every
+  // beat is a jump. Keep jump impulses separate so aerial punches/kicks remain attacks.
+  const isJump = metadata.trajectory === "jump" || /\b(jump|jumping|leap|takeoff)\b/.test(action);
+  const isAirborne = current.rootY < FLOOR_Y - 14;
+  const isRetreat = /\b(retreat|withdraw|back away|fall back)\b/.test(action);
+  const isLateralMove = /\b(strafe|sidestep|circle|orbit)\b/.test(action);
+  const isLocomotion = metadata.actionType === "movement" || /\b(approach|advance|withdraw|walk|run|sprint|strafe|sidestep|circle|footwork|back away)\b/.test(action);
 
-  if (metadata.actionType === "stance" || /\b(stance|ready|reset|hold|wait|idle|measure|footwork|circle|approach|retreat)\b/.test(action) && !isDash && !isDodge) {
+  if (metadata.actionType === "stance" || /\b(stance|ready|reset|hold|wait|idle|measure)\b/.test(action) && !isDash && !isDodge) {
     const stance = DEFAULT_RIG_POSES[actor];
-    return { ...stance, rootX: current.rootX, rootY: FLOOR_Y };
+    return { ...stance, facing, rootX: current.rootX, rootY: clamp(current.rootY, 250, FLOOR_Y) };
   }
 
   if (isDefense && !isKick) {
@@ -180,7 +235,8 @@ function actionPose(
 
   if (isDodge) {
     pose.rootX = clamp(current.rootX - facing * 62, 90, 870);
-    pose.rootY = FLOOR_Y - (metadata.trajectory === "backstep" ? 0 : 10);
+    // An air dodge must preserve altitude instead of snapping to the ground plane.
+    pose.rootY = isAirborne ? current.rootY : FLOOR_Y - (metadata.trajectory === "backstep" ? 0 : 10);
     pose.rootRotation = -facing * 12;
     pose.torsoRotation = -facing * 18;
     pose.headRotation = facing * 10;
@@ -191,7 +247,26 @@ function actionPose(
     return pose;
   }
 
-  if (isDash || metadata.actionType === "movement") {
+  if (isLocomotion && !isAttack && !isKick && !isDodge && !isDash && !isJump) {
+    const moveDirection = isRetreat ? -facing : isLateralMove ? -facing : facing;
+    const distance = /\b(run|sprint)\b/.test(action) ? 66 : isLateralMove ? 34 : 42;
+    pose.rootX = clamp(current.rootX + moveDirection * distance, 90, 870);
+    pose.rootY = current.rootY;
+    pose.torsoRotation = clamp(current.torsoRotation - moveDirection * 7, -70, 70);
+    pose[`${frontArm}UpperArm` as "rightUpperArm" | "leftUpperArm"] = moveDirection === facing ? 64 : -82;
+    pose[`${frontArm}Forearm` as "rightForearm" | "leftForearm"] = moveDirection === facing ? 78 : -102;
+    pose[`${rearArm}UpperArm` as "rightUpperArm" | "leftUpperArm"] = moveDirection === facing ? -76 : 62;
+    pose[`${rearArm}Forearm` as "rightForearm" | "leftForearm"] = moveDirection === facing ? -84 : 72;
+    pose[`${frontLeg}Thigh` as "rightThigh" | "leftThigh"] = moveDirection === facing ? 58 : -52;
+    pose[`${frontLeg}Shin` as "rightShin" | "leftShin"] = 72;
+    pose[`${rearLeg}Thigh` as "rightThigh" | "leftThigh"] = moveDirection === facing ? -48 : 58;
+    pose[`${rearLeg}Shin` as "rightShin" | "leftShin"] = -58;
+    pose.deformX = 1.02;
+    pose.deformY = 0.98;
+    return pose;
+  }
+
+  if (isDashMovement || metadata.actionType === "movement" && !isAttack && !isKick) {
     const distance = isDash ? 105 : 42;
     pose.rootX = clamp(current.rootX + facing * distance, 90, 870);
     pose.torsoRotation = -facing * 14;
@@ -203,12 +278,12 @@ function actionPose(
     pose[`${frontLeg}Shin` as "rightShin" | "leftShin"] = 80;
     pose[`${rearLeg}Thigh` as "rightThigh" | "leftThigh"] = -62;
     pose[`${rearLeg}Shin` as "rightShin" | "leftShin"] = -78;
-    if (isJump || metadata.trajectory === "jump") pose.rootY = FLOOR_Y - 72;
+    if (isJump) pose.rootY = clamp(current.rootY - (isAirborne ? 34 : 72), 250, FLOOR_Y);
     return pose;
   }
 
-  if (isJump) {
-    pose.rootY = FLOOR_Y - 82;
+  if (isJump && !isKick && !isAttack) {
+    pose.rootY = clamp(current.rootY - (isAirborne ? 34 : 82), 250, FLOOR_Y);
     pose.rootRotation = facing * 9;
     pose.leftUpperArm = -105;
     pose.rightUpperArm = 105;
@@ -220,8 +295,9 @@ function actionPose(
   }
 
   if (isKick) {
-    pose.rootX = clamp(current.rootX + facing * 22, 90, 870);
-    pose.torsoRotation = -facing * 12;
+    if (isJump) pose.rootY = clamp(current.rootY - (isAirborne ? 22 : 56), 250, FLOOR_Y);
+    pose.rootX = clamp(current.rootX + facing * (isDash ? 58 + power * 5 : 22), 90, 870);
+    pose.torsoRotation = -facing * (isDash ? 24 : 12);
     pose[`${frontLeg}Thigh` as "rightThigh" | "leftThigh"] = 96;
     pose[`${frontLeg}Shin` as "rightShin" | "leftShin"] = 62;
     pose[`${rearLeg}Thigh` as "rightThigh" | "leftThigh"] = -38;
@@ -237,9 +313,33 @@ function actionPose(
     return pose;
   }
 
+  // An uppercut is an upward strike, not a jump. Give it a small rising body arc
+  // and a clearly upward lead-arm path while retaining attack/contact semantics.
+  if (isUppercut) {
+    pose.rootY = clamp(current.rootY - (isAirborne ? 5 : 14), 250, FLOOR_Y);
+    pose.rootX = clamp(current.rootX + facing * 24, 90, 870);
+    pose.rootRotation = clamp(current.rootRotation - facing * 8, -65, 65);
+    pose.torsoRotation = clamp(current.torsoRotation - facing * 22, -90, 90);
+    pose[`${frontArm}UpperArm` as "rightUpperArm" | "leftUpperArm"] = facing > 0 ? 122 : -122;
+    pose[`${frontArm}Forearm` as "rightForearm" | "leftForearm"] = facing > 0 ? 142 : -142;
+    pose[`${rearArm}UpperArm` as "rightUpperArm" | "leftUpperArm"] = facing > 0 ? -70 : 70;
+    pose[`${rearArm}Forearm` as "rightForearm" | "leftForearm"] = facing > 0 ? -88 : 88;
+    pose.deformX = 0.94;
+    pose.deformY = 1.08;
+    return pose;
+  }
+
+  // A jumping punch adds a relative vertical impulse; an aerial-style punch preserves
+  // current altitude and remains a punch rather than becoming a generic jump pose.
+  if (isJump) pose.rootY = clamp(current.rootY - (isAirborne ? 18 : 54), 250, FLOOR_Y);
+  if (style === "aerial" && isAirborne) {
+    pose.rootRotation = clamp(current.rootRotation + facing * 7, -65, 65);
+    pose.torsoRotation = clamp(current.torsoRotation - facing * 10, -90, 90);
+  }
   // Default direct/arc attack: lead arm reaches toward the target, rear arm balances.
-  pose.rootX = clamp(current.rootX + facing * Math.min(34, Math.abs((targetPose?.rootX ?? current.rootX) - current.rootX) * 0.12), 90, 870);
-  pose.torsoRotation = -facing * (metadata.trajectory === "arc" ? 20 : 15);
+  const attackTravel = isDash ? 72 + power * 4 : 34;
+  pose.rootX = clamp(current.rootX + facing * Math.min(attackTravel, Math.abs((targetPose?.rootX ?? current.rootX) - current.rootX) * (isDash ? 0.24 : 0.12)), 90, 870);
+  pose.torsoRotation = -facing * (isDash ? 25 : metadata.trajectory === "arc" ? 20 : 15);
   pose[`${frontArm}UpperArm` as "rightUpperArm" | "leftUpperArm"] = facing > 0 ? 104 : -104;
   pose[`${frontArm}Forearm` as "rightForearm" | "leftForearm"] = facing > 0 ? 122 : -122;
   pose[`${rearArm}UpperArm` as "rightUpperArm" | "leftUpperArm"] = facing > 0 ? -78 : 78;
@@ -247,6 +347,27 @@ function actionPose(
   pose[`${frontLeg}Thigh` as "rightThigh" | "leftThigh"] = 30;
   pose[`${rearLeg}Thigh` as "rightThigh" | "leftThigh"] = -26;
   if (metadata.actionType === "environment") pose.rootY = FLOOR_Y - (power >= 4 ? 18 : 6);
+  pose.deformX = family === "kick" ? 1.04 : 0.96;
+  pose.deformY = family === "kick" ? 0.98 : 1.05;
+  if (style === "heavy") {
+    pose.deformX = 1.15;
+    pose.deformY = 0.86;
+    pose.rootX = clamp(pose.rootX + facing * (10 + power * 3), 90, 870);
+    pose.rootY = clamp(pose.rootY + 5, 250, 460);
+    pose.rootRotation = clamp(pose.rootRotation - facing * 6, -65, 65);
+    pose.torsoRotation = clamp(pose.torsoRotation - facing * 10, -90, 90);
+  } else if (style === "weapon") {
+    pose[`${frontArm}UpperArm` as "rightUpperArm" | "leftUpperArm"] = facing > 0 ? 118 : -118;
+    pose[`${frontArm}Forearm` as "rightForearm" | "leftForearm"] = facing > 0 ? 142 : -142;
+    pose[`${rearArm}UpperArm` as "rightUpperArm" | "leftUpperArm"] = facing > 0 ? -92 : 92;
+    pose.torsoRotation = clamp(pose.torsoRotation - facing * 18, -90, 90);
+  } else if (style === "energy" && isRangedBeat(beat)) {
+    pose[`${frontArm}UpperArm` as "rightUpperArm" | "leftUpperArm"] = facing > 0 ? 92 : -92;
+    pose[`${frontArm}Forearm` as "rightForearm" | "leftForearm"] = facing > 0 ? 118 : -118;
+    pose[`${rearArm}UpperArm` as "rightUpperArm" | "leftUpperArm"] = facing > 0 ? 76 : -76;
+    pose[`${rearArm}Forearm` as "rightForearm" | "leftForearm"] = facing > 0 ? 104 : -104;
+    pose.torsoRotation = clamp(pose.torsoRotation - facing * 8, -90, 90);
+  }
   return pose;
 }
 
@@ -260,9 +381,10 @@ function applyPlannedPose(base: RigPose, planned: RigPose | undefined): RigPose 
   return pose;
 }
 
-function reactionPose(actor: CharacterId, current: RigPose, attacker: RigPose, reaction: ReactionType, intensity: number): RigPose {
+export function createReactionPose(actor: CharacterId, current: RigPose, attacker: RigPose, reaction: ReactionType, intensity: number): RigPose {
   const pose = clonePose(current);
-  const away = current.rootX >= attacker.rootX ? 1 : -1;
+  const away: 1 | -1 = current.rootX >= attacker.rootX ? 1 : -1;
+  pose.facing = away === 1 ? -1 : 1;
   const power = clamp(intensity, 1, 5);
   if (reaction === "none") return pose;
   if (reaction === "counter") {
@@ -288,8 +410,18 @@ function reactionPose(actor: CharacterId, current: RigPose, attacker: RigPose, r
   }, current, attacker);
 
   const distance = reaction === "launch" ? 88 + power * 13 : reaction === "heavy-recoil" ? 62 + power * 10 : reaction === "stagger" ? 26 : 40 + power * 7;
+  const grounded = current.rootY >= FLOOR_Y - 14;
+  const verticalImpulse = reaction === "launch"
+    ? (grounded ? 82 + power * 8 : 38 + power * 5)
+    : reaction === "heavy-recoil"
+      ? (grounded ? 28 + power * 2 : 14 + power * 2)
+      : reaction === "stagger"
+        ? (grounded ? 4 : 0)
+        : (grounded ? 8 : 2);
   pose.rootX = clamp(current.rootX + away * distance, 90, 870);
-  pose.rootY = reaction === "launch" ? FLOOR_Y - 82 - power * 8 : reaction === "heavy-recoil" ? FLOOR_Y - 28 : FLOOR_Y;
+  // Reactions are relative to the target's current world position. Never replace an
+  // airborne target's altitude with a floor-relative absolute coordinate.
+  pose.rootY = clamp(current.rootY - verticalImpulse, 250, FLOOR_Y);
   pose.rootRotation = away * (reaction === "launch" ? 34 : 18);
   pose.torsoRotation = away * (reaction === "launch" ? 35 : 26);
   pose.headRotation = -away * 18;
@@ -312,16 +444,336 @@ function hasVisiblePoseChange(from: RigPose, to: RigPose): boolean {
   return positionChanged || jointChanged;
 }
 
-function recoveryPose(active: RigPose, actor: CharacterId): RigPose {
-  const stance = DEFAULT_RIG_POSES[actor];
-  return {
-    ...stance,
-    rootX: lerp(stance.rootX, active.rootX, 0.62),
-    rootY: FLOOR_Y,
-    rootRotation: 0,
-    torsoRotation: 0,
-    headRotation: 0
+function isIntentionalMiss(beat: AnimationBeat): boolean {
+  return /\b(miss(?:es|ed)?|whiff|no contact|out of range|empty space|air punch)\b/i.test(`${beat.action} ${beat.move} ${beat.target}`);
+}
+
+function fitMeleeContactPose(
+  actor: CharacterId,
+  beat: AnimationBeat,
+  current: RigPose,
+  targetPose: RigPose | null,
+  sourcePose: RigPose,
+  travelScale = 1
+): RigPose {
+  const metadata = normalizeBeatMetadata(beat);
+  if (!targetPose || metadata.actionType !== "attack" && metadata.actionType !== "clash") return sourcePose;
+  if (isIntentionalMiss(beat) || isRangedBeat(beat)) return sourcePose;
+
+  const family = classifyMotionFamily(beat);
+  const facing = targetPose.rootX >= current.rootX ? 1 : -1;
+  const targetGeometry = getRigGeometry(targetPose, actor === "vector" ? "raze" : "vector");
+  const text = `${beat.action} ${beat.move} ${beat.target}`.toLowerCase();
+  const targetPoint = /head|chin|face|skull/.test(text)
+    ? targetGeometry.head
+    : /leg|knee|foot|ankle/.test(text)
+      ? targetGeometry.leftKnee
+      : /torso|chest|body|core|stomach/.test(text)
+        ? targetGeometry.hip
+        : targetGeometry.shoulder;
+  const kick = family === "kick";
+  const requiredGap = kick ? 118 : 110;
+  const availableGap = Math.abs(targetPose.rootX - current.rootX);
+  const trajectoryLimit = metadata.trajectory === "dash" ? 300
+    : metadata.trajectory === "jump" ? 230
+      : metadata.trajectory === "sweep" ? 190
+        : metadata.trajectory === "arc" ? 245 : 260;
+  // Translation is capped by beat duration; a short jab cannot silently teleport.
+  const durationCap = Math.max(0, beat.endFrame - beat.startFrame) * 14;
+  const travel = Math.min(Math.max(0, availableGap - requiredGap), trajectoryLimit, durationCap) * clamp(travelScale, 0.25, 1);
+  let pose: RigPose = {
+    ...sourcePose,
+    facing,
+    rootX: clamp(current.rootX + facing * travel, 80, 880)
   };
+  const frontSide = facing > 0 ? "right" : "left";
+  const attackPoints = () => {
+    const geometry = getRigGeometry(pose, actor);
+    return kick ? [geometry.leftFoot, geometry.rightFoot] : [geometry.leftHand, geometry.rightHand];
+  };
+  const targetId: CharacterId = actor === "vector" ? "raze" : "vector";
+  const hitRadius = beat.combatZones?.hitRadius ?? (24 + Math.max(0, beat.impact - 2) * 3);
+  const hurtRadius = beat.combatZones?.hurtRadius ?? 26;
+
+  for (let attempt = 0; attempt <= 8; attempt += 1) {
+    pose = kick
+      ? solveLegToTarget(pose, actor, frontSide, targetPoint)
+      : solveArmToTarget(pose, actor, frontSide, targetPoint);
+    const contact = detectCombatContact(
+      pose, actor, targetPose, targetId, hitRadius, hurtRadius,
+      undefined, undefined,
+      [kick ? `${frontSide}-foot` : `${frontSide}-hand`]
+    );
+    if (contact?.hit) break;
+    const nextRoot = pose.rootX + facing * 12;
+    const hasSpace = facing > 0 ? nextRoot < targetPose.rootX - 42 : nextRoot > targetPose.rootX + 42;
+    if (!hasSpace || nextRoot < 80 || nextRoot > 880) break;
+    pose = { ...pose, rootX: nextRoot };
+  }
+  return pose;
+}
+
+
+function blendPose(from: RigPose, to: RigPose, amount: number): RigPose {
+  return interpolatePose(from, to, clamp(amount, 0, 1));
+}
+
+function targetFollowThroughPose(target: RigPose, attacker: RigPose, beat: AnimationBeat): RigPose {
+  const away: 1 | -1 = target.rootX >= attacker.rootX ? 1 : -1;
+  const power = clamp(beat.impact, 1, 5);
+  return {
+    ...target,
+    facing: away === 1 ? -1 : 1,
+    rootX: clamp(target.rootX + away * (2 + power * 0.5), 80, 880),
+    rootRotation: clamp(target.rootRotation + away * 2, -65, 65),
+    torsoRotation: clamp(target.torsoRotation + away * 3, -90, 90),
+    headRotation: clamp(target.headRotation - away * 2, -90, 90)
+  };
+}
+
+function createLandingPose(actor: CharacterId, pose: RigPose, attacker: RigPose): RigPose {
+  const away: 1 | -1 = pose.rootX >= attacker.rootX ? 1 : -1;
+  const facing: 1 | -1 = away === 1 ? -1 : 1;
+  let landing: RigPose = {
+    ...pose,
+    facing,
+    rootY: FLOOR_Y,
+    rootRotation: clamp(pose.rootRotation * 0.2, -12, 12),
+    torsoRotation: clamp(pose.torsoRotation * 0.3, -18, 18),
+    headRotation: clamp(pose.headRotation * 0.35, -14, 14),
+    deformX: 1.14,
+    deformY: 0.84,
+    leftThigh: clamp(pose.leftThigh * 0.28 - 8, -150, 150),
+    rightThigh: clamp(pose.rightThigh * 0.28 + 8, -150, 150),
+    leftShin: clamp(pose.leftShin * 0.25 - 5, -150, 150),
+    rightShin: clamp(pose.rightShin * 0.25 + 5, -150, 150)
+  };
+  // A landing is not just a root-height change. Solve both legs to the actual
+  // floor plane so the feet visibly absorb the impact instead of floating.
+  const leftTarget = { x: landing.rootX - 22 * facing, y: FLOOR_Y };
+  const rightTarget = { x: landing.rootX + 22 * facing, y: FLOOR_Y };
+  landing = solveLegToTarget(landing, actor, "left", leftTarget);
+  landing = solveLegToTarget(landing, actor, "right", rightTarget);
+  return landing;
+}
+
+function addIdleMotion(
+  output: RigKeyframe[],
+  actor: CharacterId,
+  startFrame: number,
+  endFrame: number,
+  basePose: RigPose,
+  targetPose: RigPose | null,
+  idPrefix: string
+): void {
+  if (endFrame - startFrame < 7) return;
+  const step = 6;
+  for (let frame = startFrame; frame <= endFrame; frame += step) {
+    const phase = ((frame - startFrame) / step) * Math.PI;
+    const pose = frame === startFrame ? clonePose(basePose) : createGuardIdlePose(actor, basePose, phase, targetPose);
+    output.push({
+      id: `${idPrefix}-${actor}-idle-${frame}`,
+      frame,
+      actor,
+      label: frame === startFrame ? "Idle · preserve previous pose" : "Guard · breathing / weight shift",
+      easing: "ease-in-out",
+      pose
+    });
+  }
+  if ((endFrame - startFrame) % step !== 0) {
+    output.push({
+      id: `${idPrefix}-${actor}-idle-end`, frame: endFrame, actor,
+      label: "Guard · settle", easing: "ease-in-out",
+      pose: createGuardPose(actor, basePose, targetPose)
+    });
+  }
+}
+
+/**
+ * Attach world-space foot anchors to generated grounded poses. During translation
+ * one foot remains planted while the other is released for a step; at rest both feet
+ * are anchored. Airborne frames explicitly release both anchors.
+ */
+function inferFootLocksMode(keyframe: RigKeyframe): "automatic" | "manual" {
+  if (keyframe.footLocksMode) return keyframe.footLocksMode;
+  const generated = /^(start guard|end guard|idle|guard|.*· (anticipation|wind-up|acceleration|contact|follow-through|recovery guard|landing recovery|target landing(?: \/ recovery)?|target brace at contact|reaction follow-through|progressive target recoil|auto gait planted step)|.*-rest-)/i.test(keyframe.label.trim());
+  const hasAnchor = Boolean(keyframe.footLocks?.leftFoot || keyframe.footLocks?.rightFoot);
+  return generated || !hasAnchor ? "automatic" : "manual";
+}
+
+function isLocomotionKeyframe(keyframe: RigKeyframe): boolean {
+  const actionLabel = keyframe.label.split("·")[0]?.trim() ?? keyframe.label;
+  return /\b(walk|run|sprint|advance|retreat|strafe|circle|footwork)\b/i.test(actionLabel);
+}
+
+function isDynamicTravelKeyframe(keyframe: RigKeyframe): boolean {
+  const actionLabel = keyframe.label.split("·")[0]?.trim() ?? keyframe.label;
+  return /\b(punch|kick|attack|strike|dash|rush|lunge|jump|leap|launch|recoil|knockback|impact|dodge|evade|slide|roll|throw|fall|landing)\b/i.test(actionLabel);
+}
+
+function isAirborneFollowUp(beat: AnimationBeat): boolean {
+  const text = `${beat.action} ${beat.move} ${beat.target}`.toLowerCase();
+  if (beat.actionType === "stance" || beat.actionType === "environment" || beat.actionType === "reaction") return false;
+  return beat.combatStyle === "aerial" || beat.trajectory === "jump"
+    || /\b(aerial|airborne|midair|air combo|jump|leap|takeoff)\b/.test(text);
+}
+
+export function applyAutomaticFootPlanting(keyframes: RigKeyframe[]): RigKeyframe[] {
+  const expanded: RigKeyframe[] = [];
+  for (const actor of ["vector", "raze"] as const) {
+    const source = keyframes
+      .filter((keyframe) => keyframe.actor === actor)
+      .map((keyframe) => ({ ...keyframe, footLocksMode: inferFootLocksMode(keyframe), pose: { ...keyframe.pose } }))
+      .sort((a, b) => a.frame - b.frame);
+    const actorExpanded: RigKeyframe[] = [];
+    for (let index = 0; index < source.length; index += 1) {
+      const left = source[index];
+      actorExpanded.push(left);
+      const right = source[index + 1];
+      if (!right) continue;
+      const dx = right.pose.rootX - left.pose.rootX;
+      const bothGrounded = left.pose.rootY >= FLOOR_Y - 14 && right.pose.rootY >= FLOOR_Y - 14;
+      const locomotionSegment = isLocomotionKeyframe(left) && isLocomotionKeyframe(right);
+      const span = right.frame - left.frame;
+      if (!locomotionSegment || !bothGrounded || Math.abs(dx) <= 32 || span <= 2) continue;
+      const steps = Math.min(Math.ceil(Math.abs(dx) / 28), span - 1);
+      if (steps <= 1) continue;
+      const occupiedFrames = new Set(source.map((keyframe) => keyframe.frame));
+      const samples: RigKeyframe[] = [];
+      for (let step = 1; step < steps; step += 1) {
+        const raw = step / steps;
+        const frame = Math.round(left.frame + span * raw);
+        if (frame <= left.frame || frame >= right.frame || occupiedFrames.has(frame)) continue;
+        const t = applyEasing(raw, right.easing);
+        const pose = interpolatePose(left.pose, right.pose, t);
+        const curve = right.motionCurve;
+        if (curve?.type === "bezier") {
+          const inverse = 1 - t;
+          const p0x = left.pose.rootX;
+          const p0y = left.pose.rootY;
+          const p1x = left.pose.rootX + curve.control1X;
+          const p1y = left.pose.rootY + curve.control1Y;
+          const p2x = right.pose.rootX + curve.control2X;
+          const p2y = right.pose.rootY + curve.control2Y;
+          pose.rootX = inverse ** 3 * p0x + 3 * inverse ** 2 * t * p1x + 3 * inverse * t ** 2 * p2x + t ** 3 * right.pose.rootX;
+          pose.rootY = inverse ** 3 * p0y + 3 * inverse ** 2 * t * p1y + 3 * inverse * t ** 2 * p2y + t ** 3 * right.pose.rootY;
+        }
+        // Add a restrained alternating leg swing. Foot IK will hold the stance leg
+        // while the free leg moves through the step arc.
+        const swing = Math.sin(raw * Math.PI * 2) * 26;
+        pose.leftThigh = clamp(pose.leftThigh + swing, -150, 150);
+        pose.rightThigh = clamp(pose.rightThigh - swing, -150, 150);
+        pose.leftShin = clamp(pose.leftShin - Math.max(0, swing) * 0.7, -150, 150);
+        pose.rightShin = clamp(pose.rightShin - Math.max(0, -swing) * 0.7, -150, 150);
+        samples.push({
+          id: `${left.id}-${actor}-auto-step-${frame}`,
+          frame, actor, label: `${left.label.split("·")[0].trim()} · auto gait planted step`, easing: "linear", pose,
+          footLocksMode: "automatic", overlap: true
+        });
+        occupiedFrames.add(frame);
+      }
+      if (samples.length) {
+        actorExpanded.push(...samples);
+        // The curved trajectory has been sampled into intermediate points; clear the
+        // old whole-span curve so it is not incorrectly reapplied to the final segment.
+        right.motionCurve = undefined;
+        right.easing = "linear";
+      }
+    }
+    expanded.push(...actorExpanded);
+  }
+
+  const result = expanded.sort((a, b) => a.frame - b.frame || a.actor.localeCompare(b.actor));
+  for (const actor of ["vector", "raze"] as const) {
+    const actorKeys = result.filter((keyframe) => keyframe.actor === actor).sort((a, b) => a.frame - b.frame);
+    let previous: RigPose | null = null;
+    let leftAnchor: { x: number; y: number } | null = null;
+    let rightAnchor: { x: number; y: number } | null = null;
+    let stanceSide: "left" | "right" = "left";
+    let stepTravel = 0;
+    let lastDirection = 0;
+    for (let index = 0; index < actorKeys.length; index += 1) {
+      const keyframe = actorKeys[index];
+      const pose = keyframe.pose;
+      // Only explicitly manual anchors are immutable. Automatic anchors are rebuilt
+      // after every pose edit so they cannot become stale and pin a foot in mid-air.
+      if (keyframe.footLocksMode === "manual" && keyframe.footLocks && Object.keys(keyframe.footLocks).length > 0) {
+        leftAnchor = keyframe.footLocks.leftFoot ? { ...keyframe.footLocks.leftFoot } : null;
+        rightAnchor = keyframe.footLocks.rightFoot ? { ...keyframe.footLocks.rightFoot } : null;
+        previous = pose;
+        if (!leftAnchor && !rightAnchor) stepTravel = 0;
+        continue;
+      }
+      const geometry = getRigGeometry(pose, actor);
+      const leftFootGrounded = geometry.leftFoot.y >= FLOOR_Y - 22 && geometry.leftFoot.y <= FLOOR_Y + 14;
+      const rightFootGrounded = geometry.rightFoot.y >= FLOOR_Y - 22 && geometry.rightFoot.y <= FLOOR_Y + 14;
+      const grounded = pose.rootY >= FLOOR_Y - 14 && (leftFootGrounded || rightFootGrounded);
+      const nextKey = actorKeys[index + 1];
+      const takeoffNext = Boolean(grounded && nextKey && nextKey.pose.rootY < FLOOR_Y - 14);
+      if (!grounded || takeoffNext) {
+        leftAnchor = null;
+        rightAnchor = null;
+        stepTravel = 0;
+        previous = pose;
+        keyframe.footLocks = { leftFoot: null, rightFoot: null };
+        keyframe.footLocksMode = "automatic";
+        continue;
+      }
+      const dx = previous ? pose.rootX - previous.rootX : 0;
+      const direction = Math.sign(dx);
+      if (!previous || previous.rootY < FLOOR_Y - 14) {
+        leftAnchor = leftFootGrounded ? { ...geometry.leftFoot } : null;
+        rightAnchor = rightFootGrounded ? { ...geometry.rightFoot } : null;
+        stanceSide = leftAnchor ? "left" : "right";
+        stepTravel = 0;
+      } else if (Math.abs(dx) >= 2 && isLocomotionKeyframe(keyframe)) {
+        if (direction !== 0 && lastDirection !== 0 && direction !== lastDirection) {
+          stanceSide = stanceSide === "left" ? "right" : "left";
+          stepTravel = 0;
+        }
+        stepTravel += Math.abs(dx);
+        const hip = geometry.hip;
+        const plantedAnchor = stanceSide === "left" ? leftAnchor : rightAnchor;
+        const anchorTooFar = !plantedAnchor || Math.hypot(plantedAnchor.x - hip.x, plantedAnchor.y - hip.y) > 48;
+        // Start a new step by releasing the old stance foot and planting the
+        // opposite foot at its current world position. Never drag an anchor
+        // across the floor to a new location.
+        if (stepTravel >= 22 || anchorTooFar) {
+          stanceSide = stanceSide === "left" ? "right" : "left";
+          stepTravel = 0;
+          if (stanceSide === "left") {
+            leftAnchor = { ...geometry.leftFoot };
+            rightAnchor = null;
+          } else {
+            rightAnchor = { ...geometry.rightFoot };
+            leftAnchor = null;
+          }
+        } else if (stanceSide === "left") {
+          rightAnchor = null;
+        } else {
+          leftAnchor = null;
+        }
+      } else if (Math.abs(dx) >= 2 && isDynamicTravelKeyframe(keyframe)) {
+        // Combat lunges, recoil and knockback are not walking. Release the
+        // ground pins so IK cannot drag a planted foot through an impact slide.
+        leftAnchor = null;
+        rightAnchor = null;
+        stepTravel = 0;
+      } else if (!leftAnchor && !rightAnchor) {
+        leftAnchor = leftFootGrounded ? { ...geometry.leftFoot } : null;
+        rightAnchor = rightFootGrounded ? { ...geometry.rightFoot } : null;
+        stepTravel = 0;
+      }
+      lastDirection = direction || lastDirection;
+      keyframe.footLocks = {
+        leftFoot: leftAnchor ? { ...leftAnchor } : null,
+        rightFoot: rightAnchor ? { ...rightAnchor } : null
+      };
+      keyframe.footLocksMode = "automatic";
+      previous = pose;
+    }
+  }
+  return result;
 }
 
 export function compileBeatsToKeyframes(beats: AnimationBeat[], durationFrames: number): RigKeyframe[] {
@@ -331,104 +783,232 @@ export function compileBeatsToKeyframes(beats: AnimationBeat[], durationFrames: 
     vector: clonePose(DEFAULT_RIG_POSES.vector),
     raze: clonePose(DEFAULT_RIG_POSES.raze)
   };
+  const lastEventEnd: Record<CharacterId, number> = { vector: 0, raze: 0 };
 
   for (const actor of actors) {
-    output.push({ id: `${actor}-rest-0`, frame: 0, actor, label: "Start stance", easing: "linear", pose: clonePose(state[actor]) });
+    output.push({ id: `${actor}-rest-0`, frame: 0, actor, label: "Start guard", easing: "linear", pose: createGuardPose(actor, state[actor]) });
   }
 
-  const ordered = [...beats].sort((a, b) => a.startFrame - b.startFrame);
+  const ordered = [...beats].sort((a, b) => a.startFrame - b.startFrame || a.endFrame - b.endFrame);
   for (const rawBeat of ordered) {
     const beat = normalizeBeatMetadata(rawBeat);
-    const startFrame = clamp(Math.round(beat.startFrame), 0, durationFrames);
+    const startFrame = clamp(Math.round(beat.startFrame), 0, Math.max(0, durationFrames - 1));
     const endFrame = clamp(Math.round(beat.endFrame), startFrame + 1, durationFrames);
     const span = Math.max(1, endFrame - startFrame);
-    const actionFrame = clamp(Math.round(startFrame + span * 0.42), startFrame + 1, endFrame - 1);
-    const contactFrame = clamp(Math.round(startFrame + span * beat.contactRatio), actionFrame, endFrame - 1);
-    const recoveryFrame = endFrame;
-    const addPose = (actor: CharacterId, frame: number, label: string, pose: RigPose, easing: RigKeyframe["easing"]) => {
-      output.push({ id: `${beat.id}-${actor}-${label}`, frame, actor, label: `${beat.action} · ${label}`, easing, pose: clonePose(pose) });
-    };
-
+    const phases = createMotionPhaseFrames(startFrame, endFrame, beat.contactRatio);
+    const family = classifyMotionFamily(beat);
     const simultaneousLegacyBeat = beat.actor === "both";
-    const simultaneousClash = beat.actionType === "clash";
-    if (simultaneousLegacyBeat || simultaneousClash) {
-      for (const actor of actors) {
-        const targetActor = actor === "vector" ? "raze" : "vector";
-        const current = state[actor];
-        const opponent = state[targetActor];
-        // Preserve the inferred action type for legacy actor="both" beats.
-        // Older storyboards use this form for stance/reset/movement as well as
-        // clashes; forcing every such beat into "clash" made a stance compile
-        // into a punch. True clashes still use a simultaneous attack pose.
-        const choreography = simultaneousClash
-          ? { ...beat, actionType: "clash" as const, trajectory: beat.trajectory ?? "direct" }
-          : beat;
-        const heuristic = actionPose(actor, choreography, current, opponent);
-        // Legacy actor="both" maps actorPose to VECTOR and targetPose to RAZE.
-        // Explicit actor=VECTOR/RAZE clash maps actorPose to the primary actor.
-        const planned = simultaneousLegacyBeat
-          ? (actor === "vector" ? beat.actorPose : beat.targetPose)
-          : (beat.actor === actor ? beat.actorPose : beat.targetPose);
-        const staged = applyPlannedPose(heuristic, planned);
-        const recovery = recoveryPose(staged, actor);
-        addPose(actor, startFrame, "prep", current, "ease-out");
-        addPose(actor, actionFrame, "action", staged, "ease-in");
-        addPose(actor, contactFrame, "impact", staged, "linear");
-        addPose(actor, recoveryFrame, "recover", recovery, "ease-in-out");
-        state[actor] = recovery;
+    const simultaneousClash = beat.actionType === "clash" || simultaneousLegacyBeat && family === "clash";
+
+    const eventActors: CharacterId[] = simultaneousLegacyBeat ? actors : [beat.actor as CharacterId];
+    const targetActor = simultaneousLegacyBeat || beat.targetActor === "none"
+      ? null
+      : beat.targetActor ?? (beat.actor === "vector" ? "raze" : "vector");
+    const actorsToAnimate = targetActor && targetActor !== beat.actor ? [...new Set([...eventActors, targetActor])] : eventActors;
+
+    for (const actor of actorsToAnimate) {
+      const opponent = actor === "vector" ? "raze" : "vector";
+      addIdleMotion(output, actor, lastEventEnd[actor], startFrame, state[actor], state[opponent], `${beat.id}-gap`);
+    }
+
+    if (family === "stance" || beat.actionType === "stance") {
+      for (const actor of eventActors) {
+        const opponent = actor === "vector" ? "raze" : "vector";
+        const guard = createGuardPose(actor, state[actor], state[opponent]);
+        addIdleMotion(output, actor, startFrame, endFrame, guard, state[opponent], `${beat.id}-stance`);
+        output.push({ id: `${beat.id}-${actor}-stance-end`, frame: endFrame, actor, label: `${beat.action} · guard settle`, easing: "ease-in-out", pose: guard });
+        state[actor] = guard;
+        lastEventEnd[actor] = endFrame;
       }
       continue;
     }
 
-    // The simultaneous branch above consumes every actor="both" beat. Keep an
-    // explicit runtime guard so TypeScript and future refactors cannot route a
-    // dual-actor beat into the single-character state path.
+    const simultaneousClashActors = simultaneousLegacyBeat || simultaneousClash;
+    if (simultaneousClashActors) {
+      const staged: Partial<Record<CharacterId, RigPose>> = {};
+      for (const actor of actors) {
+        const opponent = actor === "vector" ? "raze" : "vector";
+        const current = state[actor];
+        const other = state[opponent];
+        const choreography = simultaneousClash
+          ? { ...beat, actionType: "clash" as const, trajectory: beat.trajectory ?? "direct" }
+          : beat;
+        const heuristic = actionPose(actor, choreography, current, other);
+        const planned = simultaneousLegacyBeat
+          ? (actor === "vector" ? beat.actorPose : beat.targetPose)
+          : (beat.actor === actor ? beat.actorPose : beat.targetPose);
+        const candidate = planned ? applyPlannedPose(heuristic, planned) : heuristic;
+        const meaningful = isActionPoseMeaningful(current, candidate, family);
+        const baseStrike = meaningful ? candidate : heuristic;
+        staged[actor] = baseStrike;
+      }
+
+      if (simultaneousClash) {
+        // Stage the pair as one composition before solving either striking arm.
+        // Fitting each fighter against the other's original root independently can
+        // make both cross through one another: the old code looked close by root
+        // distance while the hands actually missed the hurtboxes.
+        const vectorStart = state.vector.rootX;
+        const razeStart = state.raze.rootX;
+        const direction: 1 | -1 = razeStart >= vectorStart ? 1 : -1;
+        const center = (vectorStart + razeStart) / 2;
+        const separation = clamp(Math.abs(razeStart - vectorStart) * 0.5, 104, 124);
+        staged.vector = { ...(staged.vector ?? state.vector), rootX: center - direction * separation / 2, facing: direction };
+        staged.raze = { ...(staged.raze ?? state.raze), rootX: center + direction * separation / 2, facing: direction === 1 ? -1 : 1 };
+        for (let pass = 0; pass < 3; pass += 1) {
+          staged.vector = fitMeleeContactPose("vector", { ...beat, actionType: "clash" }, staged.vector, staged.raze, staged.vector, 0.35);
+          staged.raze = fitMeleeContactPose("raze", { ...beat, actionType: "clash" }, staged.raze, staged.vector, staged.raze, 0.35);
+        }
+      } else {
+        for (const actor of actors) {
+          const opponent = actor === "vector" ? "raze" : "vector";
+          staged[actor] = fitMeleeContactPose(actor, beat, state[actor], state[opponent], staged[actor] ?? state[actor], 0.5);
+        }
+      }
+
+      for (const actor of actors) {
+        const opponent = actor === "vector" ? "raze" : "vector";
+        const current = state[actor];
+        const strike = staged[actor] ?? current;
+        const windup = createAnticipationPose(actor, beat, current, state[opponent]);
+        const drive = interpolatePose(windup, strike, 0.72);
+        const follow = createFollowThroughPose(actor, beat, strike, state[opponent]);
+        const nextActorBeat = ordered.find((candidate) => (candidate.actor === actor || candidate.actor === "both") && candidate.startFrame >= endFrame);
+        const continuesAirCombo = Boolean(nextActorBeat && nextActorBeat.startFrame - endFrame <= 6 && isAirborneFollowUp(nextActorBeat));
+        const shouldLandActor = follow.rootY < FLOOR_Y - 14 && !continuesAirCombo;
+        const recovery = shouldLandActor
+          ? createLandingPose(actor, follow, state[opponent])
+          : createRecoveryPose(actor, follow, state[opponent]);
+        output.push({ id: `${beat.id}-${actor}-anticipation`, frame: phases.anticipation, actor, label: `${beat.action} · anticipation`, easing: "ease-in-out", pose: current, overlap: true });
+        output.push({ id: `${beat.id}-${actor}-windup`, frame: phases.windup, actor, label: `${beat.action} · wind-up`, easing: "ease-in-out", pose: windup, overlap: true });
+        output.push({ id: `${beat.id}-${actor}-drive`, frame: phases.drive, actor, label: `${beat.action} · acceleration`, easing: "ease-in", pose: drive, overlap: true, motionCurve: motionPathCurve(windup, drive, 16) });
+        output.push({ id: `${beat.id}-${actor}-contact`, frame: phases.contact, actor, label: `${beat.action} · contact`, easing: "ease-out", pose: strike, overlap: true, motionCurve: motionPathCurve(drive, strike, 10) });
+        output.push({ id: `${beat.id}-${actor}-follow`, frame: phases.followThrough, actor, label: `${beat.action} · follow-through`, easing: "ease-out", pose: follow, overlap: true, motionCurve: motionPathCurve(strike, follow, 4) });
+        output.push({
+          id: `${beat.id}-${actor}-recover`, frame: phases.recovery, actor,
+          label: shouldLandActor ? `${beat.action} · landing recovery` : `${beat.action} · recovery guard`,
+          easing: "ease-in-out", pose: recovery, overlap: true,
+          ...(shouldLandActor ? { motionCurve: motionPathCurve(follow, recovery, 12) } : {})
+        });
+        state[actor] = recovery;
+        lastEventEnd[actor] = endFrame;
+      }
+      continue;
+    }
+
     if (beat.actor === "both") continue;
-    const actor: CharacterId = beat.actor;
-    const targetActor: CharacterId | null = beat.targetActor === "none" ? null : beat.targetActor ?? (actor === "vector" ? "raze" : "vector");
+    const actor = beat.actor as CharacterId;
     const current = state[actor];
-    const opponent = targetActor ? state[targetActor] : null;
-    const staged = applyPlannedPose(actionPose(actor, beat, current, opponent), beat.actorPose);
-    const recovery = recoveryPose(staged, actor);
-    addPose(actor, startFrame, "prep", current, "ease-out");
-    addPose(actor, actionFrame, "action", staged, "ease-in");
-    addPose(actor, contactFrame, "contact", staged, "linear");
-    addPose(actor, recoveryFrame, "recover", recovery, "ease-in-out");
+    const opponentPose = targetActor ? state[targetActor] : null;
+    const heuristic = actionPose(actor, beat, current, opponentPose);
+    const plannedCandidate = beat.actorPose ? applyPlannedPose(heuristic, beat.actorPose) : heuristic;
+    const strikeBase = isActionPoseMeaningful(current, plannedCandidate, family) ? plannedCandidate : heuristic;
+    const strike = fitMeleeContactPose(actor, beat, current, opponentPose, strikeBase);
+    const windup = createAnticipationPose(actor, beat, current, opponentPose);
+    const drive = interpolatePose(windup, strike, 0.72);
+    const follow = createFollowThroughPose(actor, beat, strike, opponentPose);
+    const nextActorBeat = ordered.find((candidate) => (candidate.actor === actor || candidate.actor === "both") && candidate.startFrame >= endFrame);
+    const continuesAirCombo = Boolean(nextActorBeat && nextActorBeat.startFrame - endFrame <= 6 && isAirborneFollowUp(nextActorBeat));
+    const shouldLandActor = follow.rootY < FLOOR_Y - 14 && !continuesAirCombo;
+    const opponentForLanding = opponentPose ?? state[actor === "vector" ? "raze" : "vector"];
+    const recovery = shouldLandActor
+      ? createLandingPose(actor, follow, opponentForLanding)
+      : createRecoveryPose(actor, follow, opponentPose);
+
+    output.push({ id: `${beat.id}-${actor}-anticipation`, frame: phases.anticipation, actor, label: `${beat.action} · anticipation`, easing: "ease-in-out", pose: current, overlap: true });
+    output.push({ id: `${beat.id}-${actor}-windup`, frame: phases.windup, actor, label: `${beat.action} · wind-up`, easing: "ease-in-out", pose: windup, overlap: true });
+    output.push({ id: `${beat.id}-${actor}-drive`, frame: phases.drive, actor, label: `${beat.action} · acceleration`, easing: "ease-in", pose: drive, overlap: true, motionCurve: motionPathCurve(windup, drive, beat.trajectory === "jump" ? 36 : beat.trajectory === "arc" ? 26 : 10) });
+    output.push({ id: `${beat.id}-${actor}-contact`, frame: phases.contact, actor, label: `${beat.action} · contact`, easing: "ease-out", pose: strike, overlap: true, motionCurve: motionPathCurve(drive, strike, beat.trajectory === "jump" ? 46 : beat.trajectory === "arc" ? 34 : 8) });
+    output.push({ id: `${beat.id}-${actor}-follow`, frame: phases.followThrough, actor, label: `${beat.action} · follow-through`, easing: "ease-out", pose: follow, overlap: true, motionCurve: motionPathCurve(strike, follow, 6) });
+    output.push({
+      id: `${beat.id}-${actor}-recover`, frame: phases.recovery, actor,
+      label: shouldLandActor ? `${beat.action} · landing recovery` : `${beat.action} · recovery guard`,
+      easing: "ease-in-out", pose: recovery, overlap: true,
+      ...(shouldLandActor ? { motionCurve: motionPathCurve(follow, recovery, 12) } : {})
+    });
     state[actor] = recovery;
+    lastEventEnd[actor] = endFrame;
 
     if (targetActor && targetActor !== actor && beat.reaction && beat.reaction !== "none") {
       const targetCurrent = state[targetActor];
-      const heuristicResponse = reactionPose(targetActor, targetCurrent, staged, beat.reaction, beat.impact);
-      const plannedResponse = applyPlannedPose(heuristicResponse, beat.targetPose);
-      // A structurally valid AI pose can still be semantically neutral. Keep the
-      // heuristic physical reaction when the planned target pose barely changes
-      // from the target's current state.
-      const response = hasVisiblePoseChange(targetCurrent, plannedResponse) ? plannedResponse : heuristicResponse;
-      const targetRecovery = recoveryPose(response, targetActor);
-      addPose(targetActor, startFrame, "target-prep", targetCurrent, "ease-out");
-      addPose(targetActor, contactFrame, "target-reaction", response, "ease-out");
-      addPose(targetActor, Math.min(endFrame, contactFrame + Math.max(1, Math.round(span * 0.08))), "target-hit-followthrough", response, "linear");
-      addPose(targetActor, recoveryFrame, "target-recover", targetRecovery, "ease-in-out");
+      const brace = createGuardPose(targetActor, targetCurrent, strike);
+      const heuristicResponse = createReactionPose(targetActor, targetCurrent, strike, beat.reaction, beat.impact);
+      const plannedResponse = beat.targetPose ? applyPlannedPose(heuristicResponse, beat.targetPose) : heuristicResponse;
+      const response = hasVisiblePoseChange(targetCurrent, plannedResponse) && isActionPoseMeaningful(targetCurrent, plannedResponse, "reaction")
+        ? plannedResponse
+        : heuristicResponse;
+      // Spread impact displacement over the reaction and follow-through windows.
+      // The old compiler applied the full launch/knockback pose one frame after contact,
+      // which looked like teleportation. Landing is a separate, visible final phase.
+      output.push({ id: `${beat.id}-${targetActor}-brace`, frame: phases.contact, actor: targetActor, label: `${beat.action} · target brace at contact`, easing: "linear", pose: brace });
+      const reactionSpan = Math.max(1, phases.recovery - phases.contact);
+      const hasAirborneImpact = beat.reaction === "launch" || beat.reaction === "heavy-recoil";
+      const flightHeight = hasAirborneImpact ? clamp(brace.rootY - response.rootY, 24, 140) : 0;
+      let targetFollow: RigPose = response;
+      for (let frame = phases.contact + 1; frame < phases.recovery; frame += 1) {
+        const progress = 0.02 + 0.96 * ((frame - phases.contact) / reactionSpan);
+        const reactionStep = blendPose(brace, response, progress);
+        if (hasAirborneImpact) {
+          const t = (frame - phases.contact) / reactionSpan;
+          // A launched fighter must travel from its current altitude to the floor,
+          // with a smooth apex. The previous symmetric arc returned to the starting
+          // height, then snapped an already-airborne target down to the floor.
+          const smooth = t * t * (3 - 2 * t);
+          const arc = 4 * t * (1 - t);
+          const landingY = FLOOR_Y;
+          const launchLift = clamp(28 + beat.impact * 7 + Math.max(0, FLOOR_Y - brace.rootY) * 0.12, 30, 82);
+          reactionStep.rootY = clamp(brace.rootY + (landingY - brace.rootY) * smooth - launchLift * arc, 250, FLOOR_Y);
+          reactionStep.deformX = 1.08;
+          reactionStep.deformY = 0.92;
+        }
+        const isFollowThrough = frame === phases.followThrough;
+        const pose = isFollowThrough ? targetFollowThroughPose(reactionStep, strike, beat) : reactionStep;
+        if (isFollowThrough) targetFollow = pose;
+        output.push({
+          id: isFollowThrough
+            ? `${beat.id}-${targetActor}-reaction-follow`
+            : frame === phases.contact + 1
+              ? `${beat.id}-${targetActor}-reaction`
+              : `${beat.id}-${targetActor}-reaction-frame-${frame}`,
+          frame,
+          actor: targetActor,
+          label: isFollowThrough ? `${beat.action} · reaction follow-through` : `${beat.action} · progressive target recoil`,
+          easing: "linear",
+          pose,
+          overlap: true
+        });
+      }
+      const targetRecovery = hasAirborneImpact
+        ? createLandingPose(targetActor, { ...response, rootY: FLOOR_Y }, strike)
+        : createRecoveryPose(targetActor, response, strike);
+      output.push({ id: `${beat.id}-${targetActor}-recover`, frame: phases.recovery, actor: targetActor, label: `${beat.action} · target landing / recovery`, easing: "ease-in-out", pose: targetRecovery, overlap: true });
       state[targetActor] = targetRecovery;
+      lastEventEnd[targetActor] = endFrame;
     }
   }
 
   for (const actor of actors) {
+    const opponent = actor === "vector" ? "raze" : "vector";
+    // The outro starts on the frame after the last authored event. Starting on the
+    // same frame causes the dedupe pass to overwrite recovery/landing keyframes.
+    const outroStart = lastEventEnd[actor] > 0 ? lastEventEnd[actor] + 1 : 0;
+    addIdleMotion(output, actor, outroStart, durationFrames, state[actor], state[opponent], `${actor}-outro`);
     const actorFrames = output.filter((keyframe) => keyframe.actor === actor).sort((a, b) => a.frame - b.frame);
     const last = actorFrames[actorFrames.length - 1];
     if (!last || last.frame < durationFrames) {
-      output.push({ id: `${actor}-rest-end`, frame: durationFrames, actor, label: "End stance", easing: "linear", pose: clonePose(last?.pose ?? DEFAULT_RIG_POSES[actor]) });
+      output.push({ id: `${actor}-rest-end`, frame: durationFrames, actor, label: "End guard", easing: "linear", pose: createGuardPose(actor, last?.pose ?? DEFAULT_RIG_POSES[actor], state[opponent]) });
     }
   }
 
   const deduped = new Map<string, RigKeyframe>();
   output.forEach((keyframe) => deduped.set(`${keyframe.actor}:${keyframe.frame}`, keyframe));
-  return [...deduped.values()].sort((a, b) => a.frame - b.frame || a.actor.localeCompare(b.actor));
+  const orderedKeyframes = [...deduped.values()].sort((a, b) => a.frame - b.frame || a.actor.localeCompare(b.actor));
+  return applyAutomaticFootPlanting(orderedKeyframes);
 }
 
 export function ensureRigKeyframes(keyframes: RigKeyframe[] | undefined, beats: AnimationBeat[], durationFrames: number): RigKeyframe[] {
   if (keyframes?.length) {
-    return keyframes.map((keyframe) => {
+    const normalized = keyframes.map((keyframe) => {
       const pose: RigPose = { ...DEFAULT_RIG_POSES[keyframe.actor], ...keyframe.pose };
       // Older IK builds allowed arm/leg angles wider than the current editor controls.
       // Normalize those saved values once at the editor boundary to avoid slider mismatch.
@@ -441,10 +1021,12 @@ export function ensureRigKeyframes(keyframes: RigKeyframe[] | undefined, beats: 
       }
       return {
         ...keyframe,
+        footLocksMode: inferFootLocksMode(keyframe),
         frame: clamp(Number.isFinite(keyframe.frame) ? Math.round(keyframe.frame) : 0, 0, durationFrames),
         pose
       };
     }).sort((a, b) => a.frame - b.frame);
+    return applyAutomaticFootPlanting(normalized);
   }
   return compileBeatsToKeyframes(beats, durationFrames);
 }
@@ -456,7 +1038,8 @@ export function makeRigKeyframe(actor: CharacterId, frame: number, pose: RigPose
     actor,
     label: label?.trim() || `${actor.toUpperCase()} pose`,
     easing: "ease-in-out",
-    pose: clonePose(pose)
+    pose: clonePose(pose),
+    footLocksMode: "manual"
   };
 }
 

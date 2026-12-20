@@ -12,6 +12,12 @@ export const DIRECTOR_SKILLS = [
     instructions: `2D ANIMATION SKILL: Use strong readable key poses; brief anticipation; decisive action; contact; recoil; follow-through; settle. Apply pose contrast, arcs, overlapping action, secondary motion, weight transfer, planted feet, overshoot and recovery. Use 1–3 frame accents only where helpful; preserve real-time 24 FPS playback. Do not create motion by teleporting root positions. Vary timing and spacing; do not make every movement linear.`
   },
   {
+    id: "combat-choreography",
+    label: "Combat choreography",
+    description: "Physical contact, solo-fight archetypes, readable combos, counters and recovery.",
+    instructions: `COMBAT-CHOREOGRAPHY SKILL: Design every fight as a cause-and-effect chain. Every melee strike must visibly travel into a real hand/foot-to-hurtbox contact, then the target reacts AFTER the contact frame. Keep target braced through the exact contact frame; begin recoil on the next frame. Build six distinct phases: anticipation, wind-up, drive, contact, follow-through, recovery. Rotate eight solo archetypes across a fight: martial-arts (combinations, parries and counters), speedster (compressed load, burst entry, afterimage and overshoot), aerial (jump arcs, air control and landing recovery), heavy (deep weight load, short explosive drive and heavy recoil), weapon (guard, line and weapon arc), energy (charge, projectile, release and recoil), tactical (feints, bait, sidestep and counter), environmental (prop-assisted leverage and collision). Do not repeat identical punch poses with renamed action text. Vary attack height, side, range and tactical purpose. Ensure an opponent either physically blocks/dodges or visibly receives the hit; no unexplained reaction. A solo fighter must still use grounded footwork, pivots, balance and recovery rather than sliding through poses.`
+  },
+  {
     id: "camera-language",
     label: "Cinematography & camera",
     description: "Wide/medium/close shots, low/high angle, tracking, push-ins and motivated cuts.",

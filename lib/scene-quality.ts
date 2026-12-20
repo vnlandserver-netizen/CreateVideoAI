@@ -1,5 +1,10 @@
 import type { AnimationBeat, AnimationScene, CharacterId } from "@/lib/types";
 import { normalizeBeatMetadata } from "@/lib/beat-metadata";
+import { compileBeatsToKeyframes, evaluateRigPose } from "@/lib/rig-engine";
+import { detectCombatContact } from "@/lib/combat-engine";
+import { getRigGeometry } from "@/lib/rig-geometry";
+import { cameraWorldToScreen3D, evaluateCamera } from "@/lib/camera";
+import { classifyMotionFamily, isRangedBeat } from "@/lib/motion-engine";
 
 export interface SceneQualityIssue {
   severity: "critical" | "major" | "minor" | "info";
@@ -19,6 +24,7 @@ export interface SceneQualityReport {
 const severityPenalty = { critical: 24, major: 12, minor: 5, info: 1 } as const;
 const attackLike = (beat: AnimationBeat) => beat.actionType === "attack" || beat.actionType === "clash" || /\b(punch|kick|strike|slash|hit|smash|blast|attack)\b/i.test(`${beat.action} ${beat.move}`);
 const opposingActor = (actor: CharacterId): CharacterId => actor === "vector" ? "raze" : "vector";
+const intentionalMiss = (beat: AnimationBeat) => /\b(miss(?:es|ed)?|whiff|no contact|out of range|empty space|air punch)\b/i.test(`${beat.action} ${beat.move} ${beat.target}`);
 
 /** Deterministic structural QA. This checks authored animation data, not rendered pixels. */
 export function analyzeSceneQuality(scene: AnimationScene): SceneQualityReport {
@@ -30,10 +36,45 @@ export function analyzeSceneQuality(scene: AnimationScene): SceneQualityReport {
   const props = scene.environmentProps ?? [];
   const propIds = new Set(props.map((prop) => prop.id));
   const cameraKeys = [...(scene.cameraKeyframes ?? [])].sort((a, b) => a.frame - b.frame);
+  const compiledKeyframes = scene.rigKeyframes?.length ? scene.rigKeyframes : compileBeatsToKeyframes(beats, scene.durationFrames);
   let passed = 0;
   let total = 0;
   const addIssue = (issue: SceneQualityIssue) => issues.push(issue);
   const check = (condition: boolean, issue?: SceneQualityIssue) => { total += 1; if (condition) passed += 1; else if (issue) addIssue(issue); };
+
+  if (scene.cameraKeyframes === undefined && scene.durationFrames >= 72) {
+    check(false, { severity: "minor", beatId: "camera", category: "camera", problem: "The scene has no authored camera timeline; the entire action will use default framing.", recommendation: "Add an establishing shot, motivated action coverage and a close insert for important impacts. Keep the fighters large enough to read without cropping the contact." });
+  }
+
+  // Composition QA samples the actual compiled rigs through the same camera projection
+  // used by the renderer. This catches technically valid but visually distant staging.
+  const compositionFrames = [...new Set([
+    0,
+    Math.max(0, scene.durationFrames - 1),
+    Math.floor(Math.max(0, scene.durationFrames - 1) / 2),
+    ...beats.map((beat) => {
+      const contactFrame = Math.round(beat.startFrame + (beat.endFrame - beat.startFrame) * (beat.contactRatio ?? 0.68));
+      return Math.max(0, Math.min(scene.durationFrames - 1, contactFrame));
+    })
+  ])].filter((frame) => Number.isInteger(frame));
+  const smallCompositionFrames = compositionFrames.filter((frame) => {
+    const camera = evaluateCamera(cameraKeys, frame);
+    const heights = (["vector", "raze"] as const).map((actor) => {
+      const geometry = getRigGeometry(evaluateRigPose(compiledKeyframes, actor, frame), actor);
+      const points = Object.values(geometry).map((point) => cameraWorldToScreen3D(point, camera, frame));
+      const finiteY = points.map((point) => point.y).filter(Number.isFinite);
+      return finiteY.length ? Math.max(...finiteY) - Math.min(...finiteY) : 0;
+    });
+    return heights.every((height) => height < 112);
+  });
+  if (compositionFrames.length >= 2) {
+    const compositionIsTooWide = smallCompositionFrames.length / compositionFrames.length >= 0.6;
+    check(!compositionIsTooWide, compositionIsTooWide ? {
+      severity: "minor", beatId: "camera", category: "camera",
+      problem: `Both fighters remain visually small in ${smallCompositionFrames.length}/${compositionFrames.length} sampled compositions.`,
+      recommendation: "Use medium framing (roughly 1.18× zoom) for important exchanges, then return to a wider shot for geography. Keep both silhouettes and the contact point readable."
+    } : undefined);
+  }
 
   if (scene.cameraKeyframes !== undefined) {
     check(cameraKeys.length >= 2, cameraKeys.length < 2 ? { severity: "major", beatId: "camera", category: "camera", problem: "The scene has fewer than two camera keyframes.", recommendation: "Add an establishing camera key and at least one motivated reframe." } : undefined);
@@ -51,29 +92,83 @@ export function analyzeSceneQuality(scene: AnimationScene): SceneQualityReport {
       const shotMismatch = Math.abs(cameraKey.zoom - expectedShotZoom[cameraKey.shot]) > 0.42;
       check(!shotMismatch, shotMismatch ? { severity: "minor", beatId: "camera", category: "camera", problem: `The ${cameraKey.shot} shot at frame ${cameraKey.frame} does not match its authored zoom.`, recommendation: "Align zoom with the selected shot size, or choose a different shot label so the framing metadata matches the rendered image." } : undefined);
     }
+    if (scene.durationFrames >= 72) {
+      const shotVariety = new Set(cameraKeys.map((key) => key.shot)).size;
+      check(shotVariety >= 2, shotVariety < 2 ? { severity: "minor", beatId: "camera", category: "camera", problem: "A long scene uses only one shot size, making the action visually flat.", recommendation: "Mix a geography shot with medium action coverage and at least one motivated close insert." } : undefined);
+    }
   }
 
   for (let index = 0; index < beats.length; index += 1) {
     const beat = beats[index];
     const duration = beat.endFrame - beat.startFrame;
-    check(duration >= 6, duration < 6 ? { severity: "major", beatId: beat.id, category: "timing", problem: `Beat spans only ${duration} frames.`, recommendation: "Use at least 6 frames for a readable action or merge it with a neighboring beat." } : undefined);
+    check(duration >= 8, duration < 8 ? { severity: "major", beatId: beat.id, category: "timing", problem: `Beat spans only ${duration} frames.`, recommendation: "Use at least 8 frames so anticipation, drive, contact, follow-through and recovery can be distinct." } : undefined);
     check(beat.endFrame > beat.startFrame && beat.endFrame <= scene.durationFrames, !(beat.endFrame > beat.startFrame && beat.endFrame <= scene.durationFrames) ? { severity: "critical", beatId: beat.id, category: "timing", problem: "Beat timing exceeds the scene bounds.", recommendation: "Move the beat fully inside this scene." } : undefined);
 
     if (attackLike(beat)) {
       const legacySimultaneousClash = beat.actor === "both" && beat.actionType === "clash";
       check(beat.actor !== "both" || legacySimultaneousClash, beat.actor === "both" && !legacySimultaneousClash ? { severity: "minor", beatId: beat.id, category: "choreography", problem: "A non-clash beat uses both fighters as the primary actor.", recommendation: "Assign one primary actor and use targetActor for the other fighter." } : undefined);
       if (!legacySimultaneousClash) {
-        const intentionalMiss = /\b(miss(?:es|ed)?|whiff|no contact|out of range|empty space|air punch)\b/i.test(`${beat.action} ${beat.move} ${beat.target}`);
+        const missedOnPurpose = intentionalMiss(beat);
         const validTarget = beat.targetActor === opposingActor(beat.actor as CharacterId)
-          || (intentionalMiss && beat.targetActor === "none");
+          || (missedOnPurpose && beat.targetActor === "none");
         check(validTarget, !validTarget ? { severity: "major", beatId: beat.id, category: "contact", problem: "Attack does not explicitly target the opposing fighter.", recommendation: "Set targetActor to the other character and define the target reaction." } : undefined);
-        const validReaction = intentionalMiss
+        const validReaction = missedOnPurpose
           ? beat.reaction === "none" || beat.reaction === "dodge"
           : Boolean(beat.reaction && beat.reaction !== "none");
         check(validReaction, !validReaction ? { severity: "major", beatId: beat.id, category: "contact", problem: "Attack has no visible target reaction.", recommendation: "Add block, dodge, recoil, launch, stagger or counter at the contact moment." } : undefined);
       }
       check(Boolean(beat.actorPose && beat.targetPose) || legacySimultaneousClash, !(beat.actorPose && beat.targetPose) && !legacySimultaneousClash ? { severity: "major", beatId: beat.id, category: "pose", problem: "Attack is missing explicit actor/target rig poses.", recommendation: "Generate or keyframe both characters' contact poses." } : undefined);
       check((beat.contactRatio ?? 0.68) >= 0.35 && (beat.contactRatio ?? 0.68) <= 0.85, { severity: "major", beatId: beat.id, category: "contact", problem: "Contact ratio is outside the readable action window.", recommendation: "Place contact between 35% and 85% of the beat." });
+
+      const targetId = beat.actor === "both" ? null : beat.targetActor === "none" ? null : beat.targetActor ?? opposingActor(beat.actor as CharacterId);
+      if (targetId && !intentionalMiss(beat) && !isRangedBeat(beat) && beat.combatZones?.enabled !== false) {
+        const actor = beat.actor as CharacterId;
+        const contactFrame = Math.round(beat.startFrame + (beat.endFrame - beat.startFrame) * (beat.contactRatio ?? 0.68));
+        const actorAtStart = evaluateRigPose(compiledKeyframes, actor, beat.startFrame);
+        const actorAtContact = evaluateRigPose(compiledKeyframes, actor, contactFrame);
+        const targetAtContact = evaluateRigPose(compiledKeyframes, targetId, contactFrame);
+        const zones = beat.combatZones ?? { enabled: true, hitRadius: 24 + Math.max(0, beat.impact - 2) * 3, hurtRadius: 26 };
+        const family = classifyMotionFamily(beat);
+        const facing = actorAtContact.facing ?? (targetAtContact.rootX >= actorAtContact.rootX ? 1 : -1);
+        const strikingSide = facing >= 0 ? "right" : "left";
+        const attackVolume = family === "kick" ? `${strikingSide}-foot` : `${strikingSide}-hand`;
+        const physicalContact = detectCombatContact(
+          actorAtContact, actor, targetAtContact, targetId, zones.hitRadius, zones.hurtRadius,
+          undefined, undefined, [attackVolume]
+        );
+        check(Boolean(physicalContact?.hit), !physicalContact?.hit ? { severity: "major", beatId: beat.id, category: "contact", problem: `The compiled ${attackVolume} does not overlap the target hurtbox at the authored contact frame.`, recommendation: "Close the root distance and aim the actual striking hand/foot at a real hurtbox; do not rely on an unrelated limb to register a hit." } : undefined);
+        const startGeometry = getRigGeometry(actorAtStart, actor);
+        const contactGeometry = getRigGeometry(actorAtContact, actor);
+        const limbTravel = Math.max(
+          Math.hypot(contactGeometry.leftHand.x - startGeometry.leftHand.x, contactGeometry.leftHand.y - startGeometry.leftHand.y),
+          Math.hypot(contactGeometry.rightHand.x - startGeometry.rightHand.x, contactGeometry.rightHand.y - startGeometry.rightHand.y),
+          Math.hypot(contactGeometry.leftFoot.x - startGeometry.leftFoot.x, contactGeometry.leftFoot.y - startGeometry.leftFoot.y),
+          Math.hypot(contactGeometry.rightFoot.x - startGeometry.rightFoot.x, contactGeometry.rightFoot.y - startGeometry.rightFoot.y)
+        );
+        const rootTravel = Math.hypot(actorAtContact.rootX - actorAtStart.rootX, actorAtContact.rootY - actorAtStart.rootY);
+        check(rootTravel >= 8 || limbTravel >= 22, rootTravel < 8 && limbTravel < 22 ? { severity: "major", beatId: beat.id, category: "choreography", problem: "The compiled attack barely moves the attacker before contact.", recommendation: "Add visible anticipation, weight transfer and a clear limb/root travel path instead of changing only a final pose." } : undefined);
+      }
+    }
+
+    const movementText = `${beat.action} ${beat.move} ${beat.target}`.toLowerCase();
+    const isApproachOrRetreat = beat.actor !== "both"
+      && /\b(approach|advance|close distance|move in|retreat|withdraw|back away|fall back)\b/.test(movementText);
+    if (isApproachOrRetreat) {
+      const actor = beat.actor as CharacterId;
+      const startPose = evaluateRigPose(compiledKeyframes, actor, beat.startFrame);
+      const endPose = evaluateRigPose(compiledKeyframes, actor, Math.max(beat.startFrame, Math.min(beat.endFrame - 1, scene.durationFrames - 1)));
+      const retreat = /\b(retreat|withdraw|back away|fall back)\b/.test(movementText);
+      const facing = startPose.facing ?? (actor === "vector" ? 1 : -1);
+      const expectedDirection = retreat ? -facing : facing;
+      const displacement = endPose.rootX - startPose.rootX;
+      const movementIsReadable = Math.abs(displacement) >= 14 && Math.sign(displacement) === expectedDirection;
+      check(movementIsReadable, !movementIsReadable ? {
+        severity: "major", beatId: beat.id, category: "choreography",
+        problem: `${retreat ? "Retreat" : "Approach"} does not produce clear root travel in the intended direction.`,
+        recommendation: retreat
+          ? "Move the actor away from the opponent over the beat and preserve a visible grounded step; do not only change limb angles."
+          : "Move the actor toward the opponent over the beat and preserve a visible grounded step; do not only change limb angles."
+      } : undefined);
     }
 
     if (beat.actorPose && index > 0) {

@@ -22,6 +22,7 @@
     "lib/camera.ts",
     "lib/environment-motion.ts",
     "lib/director-skills.ts",
+    "lib/motion-engine.ts",
     "lib/rig-engine.ts",
     "lib/rig-geometry.ts",
     "lib/keyframe-tools.ts",
@@ -42,6 +43,7 @@
     "lib/gif-worker-client.ts",
     "lib/scene-quality.ts",
     "workers/gif-encoder.worker.ts",
-    "lib/sprite-sheet.ts"
+    "lib/sprite-sheet.ts",
+    "lib/bounded-response.ts"
   ]
 }

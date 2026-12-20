@@ -63,6 +63,7 @@ import { COMBO_LIBRARY, insertCombo } from "@/lib/combo-library";
 import { buildGifFrameSchedule, quantizeRgb332 } from "@/lib/gif-encoder";
 import { encodeAnimatedGifInWorker } from "@/lib/gif-worker-client";
 import { normalizeBeatMetadata } from "@/lib/beat-metadata";
+import { normalizeGenerationDurationSeconds } from "@/lib/storyboard-normalizer";
 import { createCombatAudioBus, scheduleCombatAudio, type CombatAudioBus } from "@/lib/audio-engine";
 import { analyzeSceneQuality, type SceneQualityReport } from "@/lib/scene-quality";
 import { DIRECTOR_SKILLS, DEFAULT_DIRECTOR_SKILLS, toggleDirectorSkill, type DirectorSkillId } from "@/lib/director-skills";
@@ -537,6 +538,8 @@ export function Studio() {
       setError("Nhập Studio Access Code đã cấu hình trong môi trường server.");
       return;
     }
+    const generationDurationSeconds = normalizeGenerationDurationSeconds(durationSeconds);
+    const durationAdjusted = generationDurationSeconds !== durationSeconds;
     setGenerating(true);
     setPlaying(false);
     try {
@@ -546,7 +549,7 @@ export function Studio() {
           "Content-Type": "application/json",
           ...(accessCodeRequired ? { "x-studio-access-code": accessCode } : {})
         },
-        body: JSON.stringify({ idea, durationSeconds, intensity, model, directorSkills })
+        body: JSON.stringify({ idea, durationSeconds: generationDurationSeconds, intensity, model, directorSkills })
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "Không thể tạo storyboard.");
@@ -562,7 +565,10 @@ export function Studio() {
       setSelectedBeatId(storyboardWithRigs.scenes[0]?.beats[0]?.id ?? null);
       selectOnlyRigKeyframe(storyboardWithRigs.scenes[0]?.rigKeyframes?.[0]?.id ?? null);
       setCurrentFrame(0);
-      setNotice(`Storyboard đã được tạo bằng ${data.model ?? model}.`);
+      const durationNote = durationAdjusted
+        ? ` Độ dài timeline hiện tại là ${storyboard.durationSeconds.toFixed(2)}s; API tạo mới nhận 8–60 giây nguyên nên yêu cầu đã được chuẩn hóa thành ${generationDurationSeconds}s.`
+        : "";
+      setNotice(`Storyboard đã được tạo bằng ${data.model ?? model}.${durationNote}`);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Có lỗi không xác định khi gọi Groq.");
     } finally {
@@ -949,7 +955,7 @@ export function Studio() {
     }));
     setSelectedBeatId(id);
     selectOnlyRigKeyframe(null);
-    setNotice("Đã thêm beat. Keyframe thủ công được giữ nguyên; chọn ‘Rebuild rig keys from beats’ để tạo lại chuyển động tự động.");
+    setNotice("Đã thêm beat. Keyframe thủ công được giữ nguyên; chọn ‘Rebuild Motion 2.0 from beats’ để tạo lại chuyển động tự động.");
   };
 
   const updateRigKeyframe = (keyframeId: string, patch: Partial<RigKeyframe>) => {
@@ -1002,7 +1008,7 @@ export function Studio() {
       return existing;
     }
     const pose = evaluateRigPose(activeRigKeyframes, actor, currentFrame, characterProportions[actor]);
-    const keyframe = { ...makeRigKeyframe(actor, currentFrame, pose, `${actor.toUpperCase()} frame ${currentFrame}`), footLocks: activeFootLocks };
+    const keyframe = { ...makeRigKeyframe(actor, currentFrame, pose, `${actor.toUpperCase()} frame ${currentFrame}`), footLocks: activeFootLocks, footLocksMode: "automatic" as const };
     const next = [...activeRigKeyframes, keyframe].sort((a, b) => a.frame - b.frame);
     setStoryboardTracked((current) => ({
       ...current,
@@ -1025,11 +1031,12 @@ export function Studio() {
     if (!scene) return;
     const keys = ensureRigKeyframes(scene.rigKeyframes, scene.beats, scene.durationFrames);
     let keyframe = keys.find((item) => item.actor === actor && item.frame === currentFrame);
-    if (!keyframe) keyframe = makeRigKeyframe(actor, currentFrame, evaluateRigPose(keys, actor, currentFrame, characterProportions[actor]), `${actor.toUpperCase()} frame ${currentFrame}`);
+    if (!keyframe) keyframe = { ...makeRigKeyframe(actor, currentFrame, evaluateRigPose(keys, actor, currentFrame, characterProportions[actor]), `${actor.toUpperCase()} frame ${currentFrame}`), footLocksMode: "automatic" };
     const nextKeys = [...keys.filter((item) => item.id !== keyframe?.id), {
       ...keyframe,
       pose,
-      footLocks: locks ?? keyframe.footLocks
+      footLocks: locks ?? keyframe.footLocks,
+      footLocksMode: keyframe.footLocksMode ?? "automatic"
     }].sort((a, b) => a.frame - b.frame || a.actor.localeCompare(b.actor));
     setStoryboardTracked((current) => ({
       ...current,
@@ -1049,7 +1056,7 @@ export function Studio() {
       ...currentLocks,
       [side]: currentLocks[side] ? null : geometry[side]
     };
-    updateRigKeyframe(keyframe.id, { footLocks: nextLocks });
+    updateRigKeyframe(keyframe.id, { footLocks: nextLocks, footLocksMode: "manual" });
     setNotice(`${actor.toUpperCase()} ${side === "leftFoot" ? "left" : "right"} foot ${nextLocks[side] ? "pinned to world space" : "released"}.`);
   };
 
@@ -1071,7 +1078,7 @@ export function Studio() {
     const rebuilt = compileBeatsToKeyframes(activeScene.beats, activeScene.durationFrames);
     setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => index === activeSceneIndex ? { ...scene, rigKeyframes: rebuilt } : scene) }));
     selectOnlyRigKeyframe(rebuilt.find((keyframe) => keyframe.actor === rigActor)?.id ?? null);
-    setNotice("Đã dựng lại keyframe từ beat. Các chỉnh sửa rig thủ công trước đó của cảnh này đã được thay thế.");
+    setNotice("Đã dựng lại Motion 2.0: anticipation, wind-up, drive, contact, follow-through và recovery. Keyframe rig thủ công cũ của cảnh này đã được thay thế.");
   };
 
   const copyRigSelection = () => {
@@ -1384,7 +1391,7 @@ export function Studio() {
       speed,
       characterProportions
     };
-    const serialized = serializeProjectFile(snapshot, "1.4.2");
+    const serialized = serializeProjectFile(snapshot, "2.1.3");
     if (!serialized) {
       setError("Không thể xuất project: dữ liệu không hợp lệ hoặc vượt giới hạn 5 MiB.");
       return;
@@ -1431,7 +1438,7 @@ export function Studio() {
       selectOnlyRigKeyframe(null);
       setStorageWriteBlocked(false);
       setNotice(result.legacy
-        ? "Đã import legacy project v0.x và chuyển đổi sang dữ liệu tương thích v1.4.2."
+        ? "Đã import legacy project v0.x và chuyển đổi sang dữ liệu tương thích v2.1.3."
         : "Đã import project STICKFORGE thành công.");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Không thể import project file.");
@@ -1540,7 +1547,7 @@ export function Studio() {
           <p>{!securityConfigured ? "Set STICKFORGE_ACCESS_CODE (16+ characters) before public deployment." : groqConfigured ? "Server API key detected. Ready to direct." : "Add GROQ_API_KEY to enable AI generation."}</p>
           <a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Manage Groq API key <ChevronRight size={13} /></a>
         </div>
-        <div className="sidebar-footer"><span>STICKFORGE v1.4.2</span><span>STUDIO RELEASE</span></div>
+        <div className="sidebar-footer"><span>STICKFORGE v2.1.3</span><span>STUDIO RELEASE</span></div>
       </aside>
 
       <main className="main-workspace">
@@ -1716,7 +1723,7 @@ export function Studio() {
                   </div>
                   <small className="skill-pack-note">Skill packs become instructions for AI planning. They do not copy existing characters, scenes or assets.</small>
                 </div>
-                <div className="field-row"><div className="field-group"><label className="field-label" htmlFor="duration-select">DURATION</label><div className="select-wrap"><select id="duration-select" className="select-field" value={durationSeconds} onChange={(event) => setDurationSeconds(Number(event.target.value))}>{![8, 12, 20, 30, 45, 60].includes(durationSeconds) && <option value={durationSeconds}>{durationSeconds} seconds (saved project)</option>}<option value={8}>8 seconds</option><option value={12}>12 seconds</option><option value={20}>20 seconds</option><option value={30}>30 seconds</option><option value={45}>45 seconds</option><option value={60}>60 seconds</option></select><ChevronDown size={14} /></div></div>
+                <div className="field-row"><div className="field-group"><label className="field-label" htmlFor="duration-select">DURATION</label><div className="select-wrap"><select id="duration-select" className="select-field" value={durationSeconds} onChange={(event) => setDurationSeconds(Number(event.target.value))}>{![8, 12, 20, 30, 45, 60].includes(durationSeconds) && <option value={durationSeconds}>{durationSeconds.toFixed(2)} seconds (saved project)</option>}<option value={8}>8 seconds</option><option value={12}>12 seconds</option><option value={20}>20 seconds</option><option value={30}>30 seconds</option><option value={45}>45 seconds</option><option value={60}>60 seconds</option></select><ChevronDown size={14} /></div></div>
                   <div className="field-group"><label className="field-label" htmlFor="intensity-select">COMBAT SPEED</label><div className="select-wrap"><select id="intensity-select" className="select-field" value={intensity} onChange={(event) => setIntensity(event.target.value as "high" | "extreme")}><option value="high">Fast</option><option value="extreme">Very fast</option></select><ChevronDown size={14} /></div></div></div>
                 <label className="field-label" htmlFor="model-select">GROQ MODEL</label>
                 <div className="select-wrap model-select-wrap"><select id="model-select" className="select-field" value={model} onChange={(event) => setModel(event.target.value)}>{MODELS.map((item) => <option value={item.value} key={item.value}>{item.label}</option>)}</select><ChevronDown size={14} /></div>

@@ -158,7 +158,7 @@ export function cameraScreenToWorld(point: { x: number; y: number }, camera: Cam
   return cameraScreenToWorld3D(point, camera, frame);
 }
 
-export function normalizeCameraKeyframes(keyframes: CameraKeyframe[] | undefined, durationFrames: number): CameraKeyframe[] {
+export function normalizeCameraKeyframes(keyframes: CameraKeyframe[] | undefined, maxFrame: number): CameraKeyframe[] {
   if (!keyframes?.length) return [];
   const seen = new Map<number, CameraKeyframe>();
   for (const key of keyframes) {
@@ -167,7 +167,7 @@ export function normalizeCameraKeyframes(keyframes: CameraKeyframe[] | undefined
       || (key.yaw !== undefined && !Number.isFinite(key.yaw)) || (key.pitch !== undefined && !Number.isFinite(key.pitch))
       || (key.focalLength !== undefined && !Number.isFinite(key.focalLength))
       || !CAMERA_SHOTS.includes(key.shot) || !CAMERA_ANGLES.includes(key.angle) || !CAMERA_MOVES.includes(key.move)) continue;
-    const frame = clamp(Math.round(key.frame), 0, Math.max(0, durationFrames));
+    const frame = clamp(Math.round(key.frame), 0, Math.max(0, maxFrame));
     seen.set(frame, {
       ...key,
       frame,

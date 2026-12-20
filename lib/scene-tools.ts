@@ -31,29 +31,13 @@ export function duplicateSceneAt(
   const totalFrames = storyboard.scenes.reduce((sum, scene) => sum + scene.durationFrames, 0);
   if (totalFrames + source.durationFrames > MAX_FILM_FRAMES) return { ok: false, error: "duration-limit" };
 
-  // Keep project duration on the whole-second grid used by AI generation and
-  // project persistence. If a generated scene is a fractional second, the copy
-  // is stretched to the next whole-second frame boundary (never shortened).
-  const duplicateDurationFrames = Math.ceil(source.durationFrames / 24) * 24;
-  if (totalFrames + duplicateDurationFrames > MAX_FILM_FRAMES) return { ok: false, error: "duration-limit" };
-  const scale = duplicateDurationFrames / source.durationFrames;
-  const duplicate: AnimationScene = {
-    ...source,
-    id: createId("scene"),
-    title: `${source.title.slice(0, 88)} (copy)`,
-    durationFrames: duplicateDurationFrames,
-    beats: source.beats.map((beat) => ({
-      ...beat,
-      id: createId("beat"),
-      startFrame: Math.max(0, Math.min(duplicateDurationFrames - 1, Math.round(beat.startFrame * scale))),
-      endFrame: Math.max(1, Math.min(duplicateDurationFrames, Math.round(beat.endFrame * scale)))
-    })),
-    rigKeyframes: source.rigKeyframes?.map((keyframe) => ({
-      ...keyframe,
-      id: createId("keyframe"),
-      frame: Math.max(0, Math.min(duplicateDurationFrames, Math.round(keyframe.frame * scale)))
-    }))
-  };
+  // Scene copies preserve their original frame cadence as closely as possible.
+  // Project timelines may end on fractional seconds because 24 FPS is frame-based.
+  const duplicate: AnimationScene = structuredClone(source);
+  duplicate.id = createId("scene");
+  duplicate.title = `${source.title.slice(0, 88)} (copy)`;
+  duplicate.beats = duplicate.beats.map((beat) => ({ ...beat, id: createId("beat") }));
+  duplicate.rigKeyframes = duplicate.rigKeyframes?.map((keyframe) => ({ ...keyframe, id: createId("keyframe") }));
   const scenes = [...storyboard.scenes];
   const activeIndex = index + 1;
   scenes.splice(activeIndex, 0, duplicate);

@@ -22,6 +22,7 @@ const POSE_KEYS: Array<keyof RigPose> = [
 const EASINGS: EasingName[] = ["linear", "ease-in", "ease-out", "ease-in-out"];
 const MODELS = ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"];
 const ACTION_TYPES = ["attack", "defense", "movement", "reaction", "clash", "stance", "environment"];
+const COMBAT_STYLES = ["martial-arts", "speedster", "aerial", "heavy", "weapon", "energy", "tactical", "environmental"];
 const REACTIONS = ["none", "block", "dodge", "recoil", "heavy-recoil", "launch", "stagger", "counter"];
 const TRAJECTORIES = ["direct", "arc", "sweep", "dash", "backstep", "jump", "fall", "stationary"];
 const VFX_CUES = ["speed-trail", "afterimage", "impact-burst", "block-sparks", "shockwave", "dust", "energy-aura", "slash-trail"];
@@ -44,6 +45,9 @@ function isPoint(value: unknown): value is { x: number; y: number } {
 
 function isPose(value: unknown): value is RigPose {
   if (!isRecord(value) || !POSE_KEYS.every((key) => isNumber(value[key]))) return false;
+  if (value.facing !== undefined && value.facing !== 1 && value.facing !== -1) return false;
+  if (value.deformX !== undefined && (!isNumber(value.deformX) || value.deformX < 0.78 || value.deformX > 1.24)) return false;
+  if (value.deformY !== undefined && (!isNumber(value.deformY) || value.deformY < 0.78 || value.deformY > 1.24)) return false;
   if ((value.rootX as number) < -200 || (value.rootX as number) > 1160) return false;
   if ((value.rootY as number) < -100 || (value.rootY as number) > 640) return false;
   return POSE_KEYS.filter((key) => key !== "rootX" && key !== "rootY")
@@ -75,6 +79,8 @@ function isRigKeyframe(value: unknown, durationFrames: number): value is RigKeyf
     && EASINGS.includes(value.easing as EasingName)
     && isPose(value.pose)
     && isFootLocks(value.footLocks)
+    && (value.footLocksMode === undefined || value.footLocksMode === "automatic" || value.footLocksMode === "manual")
+    && (value.overlap === undefined || typeof value.overlap === "boolean")
     && (value.motionCurve === undefined || isMotionCurve(value.motionCurve));
 }
 
@@ -97,6 +103,7 @@ function isBeat(value: unknown, durationFrames: number): value is AnimationBeat 
     && value.impact >= 1
     && value.impact <= 5
     && (value.actionType === undefined || ACTION_TYPES.includes(String(value.actionType)))
+    && (value.combatStyle === undefined || COMBAT_STYLES.includes(String(value.combatStyle)))
     && (value.targetActor === undefined || value.targetActor === "none" || isActor(value.targetActor))
     && (value.reaction === undefined || REACTIONS.includes(String(value.reaction)))
     && (value.trajectory === undefined || TRAJECTORIES.includes(String(value.trajectory)))
@@ -136,10 +143,18 @@ function isScene(value: unknown): value is AnimationScene {
       && isNumber(prop.width) && prop.width >= 16 && prop.width <= 360
       && isNumber(prop.height) && prop.height >= 12 && prop.height <= 260
       && isText(prop.color) && /^#[0-9a-fA-F]{6}$/.test(prop.color)
-      && isText(prop.label) && prop.label.length <= 32)) return false;
+      && (prop.label === undefined || (isText(prop.label) && prop.label.length <= 32)))) return false;
     if (new Set(props.map((prop) => isRecord(prop) ? prop.id : null)).size !== props.length) return false;
     const propIds = new Set(props.map((prop) => isRecord(prop) ? String(prop.id) : ""));
-    if (!(value.beats as unknown[]).every((beat) => !isRecord(beat) || beat.environmentAction === undefined || beat.environmentAction === "none" || propIds.has(String(beat.environmentTargetId)))) return false;
+    if (!(value.beats as unknown[]).every((beat) => !isRecord(beat)
+      || beat.environmentAction === undefined
+      || beat.environmentAction === "none"
+      || (value.environmentProps !== undefined && propIds.has(String(beat.environmentTargetId))))) return false;
+  } else if (!(value.beats as unknown[]).every((beat) => !isRecord(beat)
+    || beat.environmentAction === undefined
+    || beat.environmentAction === "none")) {
+    // Never restore an environment interaction whose target prop is missing.
+    return false;
   }
   if (value.cameraKeyframes !== undefined) {
     if (!Array.isArray(value.cameraKeyframes) || value.cameraKeyframes.length > 8) return false;
@@ -194,7 +209,7 @@ export function parseSavedProject(raw: string): SavedProject | null {
       cameraKeyframes: normalizeCameraKeyframes(scene.cameraKeyframes, scene.durationFrames - 1)
     }));
     const totalFrames = scenes.reduce((sum, scene) => sum + scene.durationFrames, 0);
-    if (totalFrames < 1 || totalFrames > MAX_PROJECT_FRAMES || totalFrames % 24 !== 0) return null;
+    if (totalFrames < 1 || totalFrames > MAX_PROJECT_FRAMES) return null;
     const durationFromScenes = totalFrames / 24;
     const durationSeconds = durationFromScenes;
 

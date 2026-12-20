@@ -8,30 +8,31 @@ The visual direction learns from broad 2D action-animation craft: clear silhouet
 
 ## Release
 
-- **Version:** `1.1.5`
+- **Version:** `2.1.3`
 - **Framework:** Next.js 16.5.3 App Router, React 19.2.0, TypeScript.
-- **AI:** Groq Chat Completions, server-side only. Default `openai/gpt-oss-20b`.
+- **AI providers:** Groq Chat Completions for story/choreography; OpenRouter Gemini for image generation/editing and rendered-frame Vision QA; Runway for video generation; ElevenLabs for Foley/SFX. All credentials are server-side. Default Groq model: `openai/gpt-oss-20b` (the slug does not require an OpenAI API key).
 - **Animation:** Canvas 2D skeletal rig, 13-channel pose snapshots, two-bone IK, foot pins, keyframes, Bezier motion, onion skin, smear frames, proportions and walk/run cycles.
-- **Combat:** actor/target choreography, target reactions, hitbox/hurtbox visualization, contact detection, knockback, combo presets and procedural VFX.
-- **AI tools:** story/choreography generation, three-perspective AI scene review, engine QA, and single-beat regeneration.
-- **Audio:** frame-indexed procedural combat SFX, plus session-only imported music and dialogue tracks with individual volume controls.
+- **Combat / Motion 2.1.x:** actor/target choreography, eight combat styles, six-phase motion compilation, lead-limb-specific hitbox/hurtbox contact fitting, progressive frame-by-frame recoil/launch, parabolic airborne travel, IK-based landing, facing-aware rig geometry, automatic world-space foot planting, and aerial-combo continuity across short gaps/simultaneous clashes.
+- **AI tools:** story/choreography generation, multi-perspective Groq scene review, OpenRouter rendered-frame Vision QA, deterministic engine QA (including camera-space fighter readability) and single-beat regeneration.
+- **Media routes:** `/api/media/image` and `/api/media/vision` use OpenRouter; `/api/media/video` uses asynchronous Runway tasks; `/api/media/sound` uses ElevenLabs. All provider keys remain server-side.
+- **Audio:** frame-indexed procedural combat SFX, ElevenLabs-generated Foley clips, plus session-only imported music and dialogue tracks with individual volume controls.
 - **Project:** local autosave, portable `.stickforge` files, scene duplicate/reorder/delete, Undo/Redo, optional Supabase Cloud Sync.
 - **Export:** full-film WebM; MP4 when MediaRecorder supports an MP4 codec; animated GIF preview up to 10 seconds.
 - **Sprite tools:** pixel-exact row/column slicing, preserves non-divisible image edges, maximum 256 cells and 32 megapixels.
 
-> **Verification caveat:** 24 deterministic regression suites, source syntax checks and strict isolated core typecheck pass in the authoring environment. npm registry access timed out, so a real lockfile, dependency-backed full application typecheck/build, browser export QA, live Groq call, live Supabase connection and live Vercel deployment are not claimed. See `AUDIT_REPORT.md`, `docs/RELEASE_CHECKLIST.md` and `docs/VERCEL_DEPLOYMENT.md`.
+> **Verification caveat (v2.1.3):** 29 deterministic regression suites (including project persistence, deep scene-clone, duration-contract, and bounded ElevenLabs-stream regressions), source syntax checks (58 TS/TSX modules plus one declaration file) and strict isolated core TypeScript check pass. The full Next.js typecheck/build, browser playback QA, live Groq, Supabase and Vercel verification are not claimed because dependencies could not be installed: npm registry DNS returned `EAI_AGAIN`. See `AUDIT_REPORT.md`, `docs/RELEASE_CHECKLIST.md` and `docs/VERCEL_DEPLOYMENT.md`.
 
 ## What the AI actually does
 
 ### Generation
 
-The app makes one Groq generation request with a multi-role director prompt. This is not a group of five independent agents. The model returns a strict structured storyboard. Each beat includes an actor, target, action, movement, reaction, contact ratio, impact, VFX/SFX cues and numeric `actorPose`/`targetPose` snapshots. Each rig pose contains 13 numeric channels.
+The app makes one Groq generation request with a multi-role director prompt. This is not a group of five independent agents. The model returns a strict structured storyboard with an explicit combat archetype for every beat. Separate media routes handle image generation/editing, video generation, Foley and rendered-frame Vision QA. Each beat includes an actor, target, action, movement, reaction, contact ratio, impact, VFX/SFX cues and numeric `actorPose`/`targetPose` snapshots. Each rig pose contains 13 numeric channels.
 
-The server validates the response with Zod and normalizes scene/beat duration and timeline constraints. The browser compiler turns the snapshots into editable prep/action/contact/reaction/recovery keyframes. Older projects without numeric poses remain importable through deterministic fallback poses. Groq plans data; the local engine draws frames. Groq does not generate bitmap frames or a video file.
+The server validates the response with Zod and normalizes scene/beat duration and timeline constraints. The browser compiler converts each action into six chronological phases: anticipation, wind-up, drive, contact, follow-through and recovery. It applies hitbox/hurtbox contact fitting, holds the target in a brace at the contact frame, then starts recoil on the following frame. Eight combat styles are supported: martial arts, speedster, aerial, heavy, weapon, energy, tactical and environmental. Older projects without numeric poses remain importable through deterministic fallback poses. Groq plans story and editable motion data; OpenRouter generates/edits images and reviews rendered frames; Runway handles provider-based video generation; the local rig engine draws its own editable 2D animation.
 
 ### AI review and shot revision
 
-- **AI scene review:** three independent Groq review calls run in parallel for staging/continuity, combat choreography, and timing/pose readability. Partial success is accepted; issues are deduplicated and merged by severity.
+- **AI scene review:** four independent Groq review calls run in parallel for staging/continuity, combat choreography, timing/pose readability, and camera/visual direction. Partial success is accepted; issues are deduplicated and merged by severity.
 - **Single-shot regeneration:** regenerates one selected beat while preserving its beat ID and exact frame window; neighboring beats are sent as continuity context.
 - **Whole-scene regeneration:** existing scene-level regeneration remains available.
 - **Engine QA:** deterministic code checks timing, attack/reaction pairs, contact, continuity, variety, VFX and audio metadata. This checks structured scene data, not rendered pixels.
@@ -45,8 +46,19 @@ The server validates the response with Zod and normalizes scene/beat duration an
 - Direct canvas joint manipulation, two-bone IK, foot locks and joint bounds.
 - Keyframe multi-select, copy/paste, group retiming, easing, Undo/Redo.
 - Motion paths and cubic Bezier trajectories.
-- Onion skin, generated smear-frame overlays and character proportion controls.
+- Onion skin, generated smear-frame overlays, character proportion controls, visible root-local squash/stretch and overlapping-action interpolation with delayed torso/limb/head response.
 - Walk/run cycle presets and reusable pose/combo presets.
+
+### Motion 2.1 and combat choreography
+
+- Six-phase action compiler: anticipation, wind-up, drive, contact, follow-through and recovery.
+- Eight combat archetypes with distinct preparation and follow-through: martial arts, speedster, aerial, heavy, weapon, energy, tactical and environmental.
+- Physical melee contact fitting uses the same hitbox/hurtbox detector as combat diagnostics.
+- Target brace is keyed at the exact contact frame; recoil begins on the next frame.
+- Initial VECTOR/RAZE staging is tighter, with visible root/limb travel and foot planting.
+- Engine QA checks physical overlap at contact, minimum beat timing, approach/retreat root travel, missing long-scene camera plans, shot variety, continuity and repeated beats.
+- Approach/retreat are verified at compiler output level to produce opposite root travel while preserving grounded altitude; legacy target-landing foot anchors are regenerated instead of freezing stale positions.
+- Planned-pose comparison treats missing optional squash/stretch fields as neutral scale, preventing NaN from silently rejecting valid legacy/AI poses.
 
 ### Combat and VFX
 
@@ -151,7 +163,7 @@ More details: `docs/SUPABASE_CLOUD_SYNC.md`.
 | Command | Purpose |
 |---|---|
 | `npm run dev` | Local development server |
-| `npm test` | All 28 deterministic regression suites |
+| `npm test` | All 29 deterministic regression suites |
 | `npm run test:ai-review` | Multi-perspective AI review contract |
 | `npm run test:cloud-sync` | Cloud config, cookies, origin and RLS contract tests |
 | `npm run test:audio-engine` | Frame-accurate SFX scheduling tests |

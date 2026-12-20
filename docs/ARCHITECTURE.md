@@ -1,4 +1,4 @@
-# STICKFORGE AI — Architecture v1.1.5
+# STICKFORGE AI — Architecture v2.1.0
 
 ## 1. System boundaries
 
@@ -6,7 +6,7 @@
 Browser / Next.js client
   ├─ React Studio and editors
   ├─ localStorage autosave + .stickforge file import/export
-  ├─ Groq requests via same-origin API routes
+  ├─ Groq planning/review and OpenRouter media requests via same-origin API routes
   ├─ skeletal rig / IK / combat / scene QA
   ├─ Canvas 2D preview, onion skin, smear and VFX
   ├─ Web Audio procedural SFX + session-imported music/dialogue
@@ -19,10 +19,14 @@ Vercel / Next.js Node routes
   ├─ /api/review-scene
   ├─ /api/regenerate-scene
   ├─ /api/regenerate-beat
+  ├─ /api/media/image, vision, video, sound
   └─ /api/cloud/* (optional Supabase auth/project proxy)
 
 External services (optional)
-  ├─ Groq Chat Completions: AI planning/review only
+  ├─ Groq Chat Completions: story/choreography planning and structured review
+  ├─ OpenRouter Gemini: image generation/editing and rendered-frame Vision QA
+  ├─ Runway: asynchronous video-generation tasks
+  ├─ ElevenLabs: Foley and generated sound effects
   └─ Supabase Auth + PostgREST + RLS: optional project metadata/payload sync
 ```
 
@@ -34,18 +38,19 @@ The browser owns animation frame rendering and full-film export. Vercel hosts th
 
 `POST /api/generate` validates JSON content type, request size and the shared access code, validates the request/model, calls Groq with strict Structured Outputs, validates the model result with Zod, normalizes scene/beat timing and returns an editable storyboard.
 
-One generation completion uses a multi-role prompt. It is not a collection of independent autonomous agents. The output contains an actor and opposing target, action/movement/reaction/contact/impact, supported VFX/SFX enums, and 13-channel numeric poses for both fighters.
+One generation completion uses a multi-role prompt. It is not a collection of independent autonomous agents. The output contains an actor and opposing target, action/movement/reaction/contact/impact, explicit `combatStyle`, supported VFX/SFX enums, and 13-channel numeric poses for both fighters.
 
 ### Review
 
-`POST /api/review-scene` runs three concurrent Groq calls:
+`POST /api/review-scene` runs four concurrent Groq calls:
 1. Staging and continuity.
 2. Combat choreography.
 3. Timing and pose readability.
+4. Camera and visual direction.
 
 Each result is Zod-validated. Partial pass success is retained; issues are merged by beat/category/problem, with the highest severity preserved. The response includes completed pass count and reviewer IDs.
 
-`lib/scene-quality.ts` runs deterministic checks over storyboard data (timing, action/reaction, contact, continuity, variety, VFX/audio metadata). It does not inspect rendered pixels or audio waveform and must not be described as computer-vision review.
+`lib/scene-quality.ts` runs deterministic checks over storyboard data (timing, physical contact, action/reaction, continuity, variety, VFX/audio metadata). Separately, `/api/media/vision` sends selected rendered frames to OpenRouter Vision QA; it does not perform continuous full-video temporal tracking or waveform analysis.
 
 ### Shot regeneration
 
@@ -56,7 +61,9 @@ Each result is Zod-validated. Partial pass success is retained; issues are merge
 ```text
 Groq storyboard JSON
   → Zod validation + timeline normalization
-  → actorPose / targetPose compiler (legacy heuristic fallback)
+  → actorPose / targetPose + combatStyle normalization
+  → six-phase Motion 2.0 compiler: anticipation / wind-up / drive / contact / follow-through / recovery
+  → physical hitbox-to-hurtbox fit + target brace/contact/recoil ordering
   → per-character RigKeyframe[]
   → frame evaluation + easing
   → rig geometry / two-bone IK / foot pins / proportions
@@ -71,9 +78,9 @@ Animation utilities include Bezier trajectory presets, walk/run keyframe cycles,
 
 ## 4. Combat system
 
-Beat metadata separates action type, actor, target actor, reaction, trajectory, contact ratio, impact, VFX and sound. Successful attacks produce target reaction poses unless marked as misses. Procedural fallback reactions prevent neutral target poses from leaving the defender static.
+Beat metadata separates action type, actor, target actor, combatStyle (eight archetypes), reaction, trajectory, contact ratio, impact, VFX and sound. Successful attacks produce target reaction poses unless marked as misses. Procedural fallback reactions prevent neutral target poses from leaving the defender static.
 
-Hitbox/hurtbox UI currently uses editable circular diagnostic volumes and an overlay. Rig geometry estimates contact points and knockback poses. There is no complete rigid-body solver, polygon/capsule editing, world collision solver or full-body dynamics.
+Hitbox/hurtbox UI currently uses editable circular diagnostic volumes and an overlay. Motion 2.0 uses `detectCombatContact()` as the actual physical overlap predicate while fitting melee strike poses. The target is braced on the same frame as attacker contact; reaction starts on the following frame. Scene QA checks compiled overlap and meaningful limb/root travel. There is no complete rigid-body solver, polygon/capsule editing, world collision solver or full-body dynamics.
 
 VFX cues are rendered as Canvas primitives: speed trail, afterimage, impact burst, block sparks, shockwave, dust, energy aura and slash trail. Each supported cue is covered by a Canvas-mock regression test.
 
@@ -123,8 +130,8 @@ See `docs/SUPABASE_CLOUD_SYNC.md`.
 
 ## 9. Verification status
 
-- `npm test`: 24 deterministic regression suites pass.
-- Source syntax scan: 45 TS/TSX modules (including GIF worker) and one declaration file, zero syntax diagnostics.
+- `npm test`: 29 deterministic regression suites pass. The source syntax scan covers 58 TypeScript/TSX modules plus one declaration file; `tsc -p tsconfig.core-audit.json --pretty false` passes.
+- Source syntax scan: 58 TS/TSX modules and one declaration file, zero syntax diagnostics.
 - `npx tsc -p tsconfig.core-audit.json --pretty false`: strict isolated core check passes.
 - npm registry timeout prevented lockfile generation and dependency installation. Full Next.js typecheck/build, browser QA, live Groq, live Supabase and live Vercel deployment are unverified.
 - Do not label the release production-verified until `docs/RELEASE_CHECKLIST.md` is completed.
@@ -133,3 +140,20 @@ See `docs/SUPABASE_CLOUD_SYNC.md`.
 ## Sprite sheet slicing
 
 `lib/sprite-sheet.ts` calculates pixel-exact row-major cell rectangles. Grid remainder pixels are distributed by integer boundaries so every source pixel belongs to exactly one cell. The UI caps the grid at 256 cells and rejects malformed dimensions and out-of-range selections.
+
+
+## Camera-space composition QA (v2.1.2)
+
+Scene QA samples compiled rig geometry at scene start, midpoint, end and authored contact frames, projects both fighters through the same camera transform as the Canvas renderer, and warns when both remain undersized across most sampled frames. This is deterministic geometry QA, not a substitute for rendered-frame Vision QA or human animation review.
+
+
+## Frame-accurate project persistence and scene cloning (v2.1.3)
+
+Project duration is derived from the sum of scene frame counts at 24 FPS; a valid edit may therefore end on a fractional-second boundary. Persistence and `.stickforge` serialization accept any positive total frame count up to the 60-second cap. This is separate from AI generation, whose API contract remains an integer duration from 8 to 60 seconds; the client normalizes a project duration when starting a new generation and reports the adjustment.
+
+Scene duplication deep-clones the full scene payload before assigning new scene, beat and rig-keyframe IDs. It preserves the source duration and frame coordinates, including camera keys, so editing the copy cannot mutate nested data in the original scene.
+
+
+## Bounded upstream Foley streaming (v2.1.3)
+
+`lib/bounded-response.ts` consumes provider response bodies incrementally, treats Content-Length as an early hint rather than a trusted limit, counts actual streamed bytes, and cancels as soon as the 3 MiB ElevenLabs output cap is crossed. This prevents an oversized upstream body from being fully buffered before validation.

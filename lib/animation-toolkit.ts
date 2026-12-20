@@ -15,13 +15,13 @@ const PRESET_PATCHES: Record<PosePresetId, Partial<RigPose>> = {
 export function createPosePreset(actor: CharacterId, preset: PosePresetId, base?: RigPose): RigPose {
   const source = base ?? DEFAULT_RIG_POSES[actor];
   const patch = PRESET_PATCHES[preset];
-  const pose = { ...source, ...patch };
-  if (preset === "recoil") pose.rootX = source.rootX + (actor === "vector" ? -34 : 34);
+  const pose = { ...source, ...patch, facing: source.facing ?? (actor === "vector" ? 1 : -1) };
+  if (preset === "recoil") pose.rootX = source.rootX - (pose.facing ?? (actor === "vector" ? 1 : -1)) * 34;
   return pose;
 }
 
-export function createBezierMotionCurve(actor: CharacterId, style: "arc" | "dash" | "settle" = "arc"): MotionCurve {
-  const direction = actor === "vector" ? 1 : -1;
+export function createBezierMotionCurve(actor: CharacterId, style: "arc" | "dash" | "settle" = "arc", facing?: 1 | -1): MotionCurve {
+  const direction = facing ?? (actor === "vector" ? 1 : -1);
   if (style === "dash") return { type: "bezier", control1X: direction * 48, control1Y: -4, control2X: -direction * 30, control2Y: 4 };
   if (style === "settle") return { type: "bezier", control1X: direction * 12, control1Y: -20, control2X: -direction * 8, control2Y: 0 };
   return { type: "bezier", control1X: direction * 22, control1Y: -92, control2X: -direction * 18, control2Y: -92 };
@@ -47,7 +47,8 @@ export function createWalkCycleKeyframes(
     const phase = index * Math.PI / 2;
     const pose: RigPose = {
       ...basePose,
-      rootX: Math.max(80, Math.min(880, basePose.rootX + rootOffsets[index] * (actor === "vector" ? 1 : -1))),
+      facing: basePose.facing ?? (actor === "vector" ? 1 : -1),
+      rootX: Math.max(80, Math.min(880, basePose.rootX + rootOffsets[index] * (basePose.facing ?? (actor === "vector" ? 1 : -1)))),
       rootY: basePose.rootY - Math.abs(Math.sin(phase)) * lift,
       torsoRotation: Math.sin(phase) * (mode === "run" ? 8 : 4),
       leftUpperArm: basePose.leftUpperArm + Math.sin(phase + Math.PI) * armSwing,
@@ -62,7 +63,7 @@ export function createWalkCycleKeyframes(
       label: `${actor.toUpperCase()} ${mode} ${index + 1}`,
       easing: index === 0 || index === frames.length - 1 ? "linear" : "ease-in-out",
       pose,
-      ...(index > 0 ? { motionCurve: createBezierMotionCurve(actor, mode === "run" ? "dash" : "arc") } : {})
+      ...(index > 0 ? { motionCurve: createBezierMotionCurve(actor, mode === "run" ? "dash" : "arc", basePose.facing) } : {})
     };
   });
 }

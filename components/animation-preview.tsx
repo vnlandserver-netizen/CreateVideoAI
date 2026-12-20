@@ -8,6 +8,7 @@ import { CANVAS_HEIGHT, CANVAS_WIDTH, FLOOR_Y, evaluateRigPose } from "@/lib/rig
 import { detectRigCollisions, getRigGeometry, moveRigHandle, nearestRigHandle, type Vec2 } from "@/lib/rig-geometry";
 import { buildCombatVolumes, detectCombatContact } from "@/lib/combat-engine";
 import { getPropActionDirection } from "@/lib/environment-motion";
+import { classifyMotionFamily } from "@/lib/motion-engine";
 import { applyCameraTransform, cameraScreenToWorld, evaluateCamera, projectStagePoint, type CameraKeyframe } from "@/lib/camera";
 import type { EnvironmentProp, SceneEnvironment } from "@/lib/types";
 
@@ -96,7 +97,13 @@ function drawCharacter(ctx: CanvasRenderingContext2D, pose: RigPose, actor: Char
   ctx.shadowColor = accent;
   ctx.shadowBlur = 12;
   ctx.beginPath();
-  ctx.arc(head.x, head.y, (vector ? 20 : 22) * dimensions.headScale, 0, Math.PI * 2);
+  ctx.ellipse(
+    head.x, head.y,
+    (vector ? 20 : 22) * dimensions.headScale * (pose.deformX ?? 1),
+    (vector ? 20 : 22) * dimensions.headScale * (pose.deformY ?? 1),
+    pose.rootRotation * Math.PI / 180,
+    0, Math.PI * 2
+  );
   ctx.fillStyle = "#080B11";
   ctx.fill();
   ctx.lineWidth = 2;
@@ -567,9 +574,13 @@ function renderFrameFlat(ctx: CanvasRenderingContext2D, frame: number, totalFram
     const targetGeometry = targetPose && targetId ? getRigGeometry(targetPose, targetId, characterProportions?.[targetId]) : null;
     const progress = (frame - activeBeat.startFrame) / Math.max(1, activeBeat.endFrame - activeBeat.startFrame);
     const color = attackerId === "vector" ? "#13BFEA" : "#F36A4D";
-    const facing = attackerPose.rootX <= (targetPose?.rootX ?? (attackerId === "vector" ? 500 : 300)) ? 1 : -1;
+    const facing = attackerPose.facing ?? (attackerPose.rootX <= (targetPose?.rootX ?? (attackerId === "vector" ? 500 : 300)) ? 1 : -1);
+    const strikingSide = facing >= 0 ? "right" : "left";
+    const family = classifyMotionFamily(activeBeat);
     const actorPoint = { x: attackerPose.rootX, y: attackerPose.rootY - 75 };
-    const attackPoints = [attackerGeometry.leftHand, attackerGeometry.rightHand, attackerGeometry.leftFoot, attackerGeometry.rightFoot];
+    const attackPoints = family === "kick"
+      ? [strikingSide === "right" ? attackerGeometry.rightFoot : attackerGeometry.leftFoot]
+      : [strikingSide === "right" ? attackerGeometry.rightHand : attackerGeometry.leftHand];
     const targetPoints = targetGeometry
       ? [targetGeometry.shoulder, targetGeometry.hip, targetGeometry.head, targetGeometry.leftHand, targetGeometry.rightHand]
       : [{ x: attackerPose.rootX + facing * 25, y: attackerPose.rootY - 90 }];

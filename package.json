@@ -1,6 +1,6 @@
 {
   "name": "stickforge-ai",
-  "version": "1.4.2",
+  "version": "2.1.3",
   "private": true,
   "packageManager": "npm@10.9.2",
   "engines": {
@@ -14,9 +14,10 @@
     "lint": "npm run typecheck",
     "typecheck": "tsc --noEmit",
     "check": "npm run test && npm run typecheck && npm run build",
-    "test": "npm run test:syntax && npm run test:rig && npm run test:project && npm run test:storyboard && npm run test:beats && npm run test:metadata && npm run test:audio && npm run test:security && npm run test:groq-config && npm run test:generation-contract && npm run test:deployment-config && npm run test:vfx && npm run test:project-file && npm run test:scenes && npm run test:advanced-toolkit && npm run test:combat-engine && npm run test:combo-library && npm run test:gif-encoder && npm run test:proportions && npm run test:audio-engine && npm run test:ai-review && npm run test:cloud-sync && npm run test:scene-quality && npm run test:sprite-sheet && npm run test:director-skills && npm run test:camera && npm run test:environment-motion && npm run test:media-pipeline",
+    "test": "npm run test:syntax && npm run test:motion-engine && npm run test:rig && npm run test:project && npm run test:storyboard && npm run test:beats && npm run test:metadata && npm run test:audio && npm run test:security && npm run test:groq-config && npm run test:generation-contract && npm run test:deployment-config && npm run test:vfx && npm run test:project-file && npm run test:scenes && npm run test:advanced-toolkit && npm run test:combat-engine && npm run test:combo-library && npm run test:gif-encoder && npm run test:proportions && npm run test:audio-engine && npm run test:ai-review && npm run test:cloud-sync && npm run test:scene-quality && npm run test:sprite-sheet && npm run test:director-skills && npm run test:camera && npm run test:environment-motion && npm run test:media-pipeline",
     "test:syntax": "node scripts/test-source-syntax.cjs",
     "test:rig": "node scripts/test-rig-engine.cjs",
+    "test:motion-engine": "node scripts/test-motion-engine.cjs",
     "test:project": "node scripts/test-project-storage.cjs",
     "test:storyboard": "node scripts/test-storyboard-normalizer.cjs",
     "test:beats": "node scripts/test-beat-timeline.cjs",

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { authorizeMediaProvider, readMediaJson, safeProviderError } from "@/lib/media-server";
+import { readBoundedResponseBytes } from "@/lib/bounded-response";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -31,8 +32,15 @@ export async function POST(request: Request) {
       const payload = await response.json().catch(() => null);
       return NextResponse.json({ error: safeProviderError(payload, `ElevenLabs sound generation failed (${response.status}).`) }, { status: response.status === 429 ? 429 : 502, headers: { "Cache-Control": "no-store" } });
     }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.length < 128 || bytes.length > 3 * 1024 * 1024) return NextResponse.json({ error: "ElevenLabs returned empty audio or a file larger than the 3 MiB Vercel-safe limit." }, { status: 502, headers: { "Cache-Control": "no-store" } });
+    const bounded = await readBoundedResponseBytes(response, 3 * 1024 * 1024);
+    if (!bounded.ok) {
+      const detail = bounded.reason === "too-large"
+        ? "larger than the 3 MiB Vercel-safe limit"
+        : "could not be read completely";
+      return NextResponse.json({ error: `ElevenLabs audio ${detail}.` }, { status: 502, headers: { "Cache-Control": "no-store" } });
+    }
+    const bytes = bounded.bytes;
+    if (bytes.length < 128) return NextResponse.json({ error: "ElevenLabs returned an empty or invalid audio file." }, { status: 502, headers: { "Cache-Control": "no-store" } });
     const audioBase64 = Buffer.from(bytes).toString("base64");
     return NextResponse.json({ audioDataUrl: `data:audio/mpeg;base64,${audioBase64}`, mimeType: "audio/mpeg", bytes: bytes.length }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {

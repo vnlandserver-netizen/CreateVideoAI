@@ -4,8 +4,15 @@ import { normalizeCameraKeyframes } from "@/lib/camera";
 
 const FPS = 24;
 const MIN_SCENE_FRAMES = 24;
-const MIN_BEAT_FRAMES = 3;
+const MIN_BEAT_FRAMES = 8;
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+
+/** The generation API accepts whole-second requests from 8 to 60 seconds. */
+export function normalizeGenerationDurationSeconds(value: number, fallback = 20): number {
+  const finiteValue = Number.isFinite(value) ? value : fallback;
+  const finiteFallback = Number.isFinite(fallback) ? fallback : 20;
+  return clamp(Math.round(Number.isFinite(value) ? finiteValue : finiteFallback), 8, 60);
+}
 
 function allocateSceneDurations(scenes: AnimationScene[], totalFrames: number): number[] {
   if (!scenes.length) return [];
@@ -81,7 +88,7 @@ export function normalizeStoryboardDuration(storyboard: Storyboard, requestedDur
     const newDuration = sceneDurations[sceneIndex];
     const sceneId = uniqueId(scene.id, `scene-${sceneIndex + 1}`, usedSceneIds);
     const usedBeatIds = new Set<string>();
-    const preparedBeats = scene.beats
+    const allPreparedBeats = scene.beats
       .slice(0, 6)
       .map((beat, beatIndex) => normalizeBeat(
         beat,
@@ -91,9 +98,19 @@ export function normalizeStoryboardDuration(storyboard: Storyboard, requestedDur
       ))
       .sort((a, b) => a.startFrame - b.startFrame || a.endFrame - b.endFrame);
 
-    if (preparedBeats.length < 2) {
+    if (allPreparedBeats.length < 2) {
       throw new Error(`Scene ${sceneIndex + 1} must contain at least two usable beats.`);
     }
+
+    // Never squeeze six choreography phases into tiny intervals. Reduce beat
+    // count before retiming so anticipation/contact/follow-through remain visible.
+    const maxReadableBeats = Math.max(2, Math.min(6, Math.floor(newDuration / MIN_BEAT_FRAMES)));
+    const preparedBeats = allPreparedBeats.length <= maxReadableBeats
+      ? allPreparedBeats
+      : Array.from({ length: maxReadableBeats }, (_, index) => {
+          const sourceIndex = Math.round(index * (allPreparedBeats.length - 1) / (maxReadableBeats - 1));
+          return allPreparedBeats[sourceIndex];
+        });
 
     // AI output can contain overlapping beats even when every interval is individually
     // valid. Pack them into a readable, non-overlapping sequence while reserving at

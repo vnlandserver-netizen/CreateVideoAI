@@ -170,7 +170,7 @@ export function RigEditor({
               </label>
             ))}
           </div>
-          <button className="rig-action reset" onClick={onRebuild}><RotateCcw size={13} /> Rebuild rig keys from beats</button>
+          <button className="rig-action reset" onClick={onRebuild}><RotateCcw size={13} /> Rebuild Motion 2.0 from beats</button>
         </>
       ) : (
         <p className="empty-hint">Chưa chọn keyframe. Chọn một marker trong danh sách hoặc thêm keyframe tại frame hiện tại.</p>

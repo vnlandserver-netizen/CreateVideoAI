@@ -6,7 +6,8 @@ const poseSchema = z.object({
   leftUpperArm: z.number().min(-160).max(160), leftForearm: z.number().min(-160).max(160),
   rightUpperArm: z.number().min(-160).max(160), rightForearm: z.number().min(-160).max(160),
   leftThigh: z.number().min(-150).max(150), leftShin: z.number().min(-150).max(150),
-  rightThigh: z.number().min(-150).max(150), rightShin: z.number().min(-150).max(150)
+  rightThigh: z.number().min(-150).max(150), rightShin: z.number().min(-150).max(150),
+  deformX: z.number().min(0.78).max(1.24).optional(), deformY: z.number().min(0.78).max(1.24).optional()
 }).strict();
 const reviewKeyframeSchema = z.object({
   frame: z.number().int().min(0).max(1440),
@@ -44,6 +45,7 @@ export const reviewSceneRequestSchema = z.object({
       id: z.string().min(1).max(96), startFrame: z.number().int(), endFrame: z.number().int(), actor: z.enum(["vector", "raze", "both"]),
       action: z.string().max(240), move: z.string().max(240), target: z.string().max(240), effect: z.string().max(240), impact: z.number().min(1).max(5),
       actionType: z.enum(["attack", "defense", "movement", "reaction", "clash", "stance", "environment"]).optional(),
+      combatStyle: z.enum(["martial-arts", "speedster", "aerial", "heavy", "weapon", "energy", "tactical", "environmental"]).optional(),
       targetActor: z.enum(["vector", "raze", "none"]).optional(),
       reaction: z.enum(["none", "block", "dodge", "recoil", "heavy-recoil", "launch", "stagger", "counter"]).optional(),
       trajectory: z.enum(["direct", "arc", "sweep", "dash", "backstep", "jump", "fall", "stationary"]).optional(),
@@ -90,7 +92,8 @@ export const regeneratedSceneSchema = z.object({
     startFrame: z.number().int().min(0), endFrame: z.number().int().min(1),
     actor: z.enum(["vector", "raze"]), action: z.string().trim().min(1).max(100), move: z.string().trim().min(1).max(100),
     target: z.string().trim().min(1).max(100), effect: z.string().trim().min(1).max(100), impact: z.number().int().min(1).max(5),
-    actionType: z.enum(["attack", "defense", "movement", "reaction", "clash", "stance", "environment"],).default("attack"),
+    actionType: z.enum(["attack", "defense", "movement", "reaction", "clash", "stance", "environment"]).default("attack"),
+    combatStyle: z.enum(["martial-arts", "speedster", "aerial", "heavy", "weapon", "energy", "tactical", "environmental"]).optional(),
     targetActor: z.enum(["vector", "raze", "none"]).default("none"),
     reaction: z.enum(["none", "block", "dodge", "recoil", "heavy-recoil", "launch", "stagger", "counter"]).default("none"),
     trajectory: z.enum(["direct", "arc", "sweep", "dash", "backstep", "jump", "fall", "stationary"]).default("direct"),
@@ -119,6 +122,7 @@ export const regeneratedBeatSchema = z.object({
   effect: z.string().trim().min(1).max(100),
   impact: z.number().int().min(1).max(5),
   actionType: z.enum(["attack", "defense", "movement", "reaction", "clash", "stance", "environment"]),
+  combatStyle: z.enum(["martial-arts", "speedster", "aerial", "heavy", "weapon", "energy", "tactical", "environmental"]).optional(),
   targetActor: z.enum(["vector", "raze", "none"]),
   reaction: z.enum(["none", "block", "dodge", "recoil", "heavy-recoil", "launch", "stagger", "counter"]),
   trajectory: z.enum(["direct", "arc", "sweep", "dash", "backstep", "jump", "fall", "stationary"]),

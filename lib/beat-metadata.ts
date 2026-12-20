@@ -11,12 +11,15 @@ function textOf(beat: Pick<AnimationBeat, "action" | "move" | "target" | "effect
 
 export function inferActionType(beat: Pick<AnimationBeat, "action" | "move" | "target" | "effect">): BeatActionType {
   const text = textOf(beat);
-  if (/\b(stance|ready|reset|hold|wait|idle|measure|footwork|circle|approach|retreat)\b/.test(text)) return "stance";
-  if (/\b(block|guard|parry|deflect|shield)\b/.test(text)) return "defense";
+  if (/\b(block|parry|deflect|shield)\b/.test(text) || /\bguard\b/.test(text) && !/\bstance\b/.test(text)) return "defense";
   if (/\b(recoil|knockback|launch|thrown|stagger|fall|hit reaction)\b/.test(text)) return "reaction";
   if (/\b(clash|collision|exchange|weapon clash)\b/.test(text)) return "clash";
   if (/\b(break|destroy|smash|wall|floor|environment|debris)\b/.test(text)) return "environment";
-  if (/\b(dash|rush|burst|charge|overdrive|lunge|dodge|evade|duck|slide|slip|roll|jump|air|aerial|leap|rising|run|move)\b/.test(text)) return "movement";
+  // Attack verbs win over descriptors: an aerial uppercut is still an attack.
+  if (/\b(punch|kick|strike|slash|smash|attack|jab|hook|cross|uppercut|knee|stomp|roundhouse|sweep)\b/.test(text)) return "attack";
+  // Approach/retreat/footwork are locomotion, not idle stance.
+  if (/\b(approach|retreat|advance|withdraw|back away|close distance|walk|run|sprint|strafe|sidestep|circle|footwork|dash|rush|burst|charge|overdrive|lunge|dodge|evade|duck|slide|slip|roll|jump|leap|takeoff)\b/.test(text)) return "movement";
+  if (/\b(stance|ready|reset|hold|wait|idle|measure)\b/.test(text)) return "stance";
   return "attack";
 }
 
@@ -37,7 +40,7 @@ export function inferTrajectory(beat: Pick<AnimationBeat, "action" | "move" | "t
   if (/\b(arc|hook|uppercut|rising)\b/.test(text)) return "arc";
   if (/\b(dash|rush|burst|charge|lunge|overdrive)\b/.test(text)) return "dash";
   if (/\b(backstep|retreat|slide|dodge|evade|roll)\b/.test(text)) return "backstep";
-  if (/\b(jump|air|aerial|leap)\b/.test(text)) return "jump";
+  if (/\b(jump|jumping|leap|takeoff)\b/.test(text)) return "jump";
   if (/\b(fall|launch|thrown|knockback)\b/.test(text)) return "fall";
   if (/\b(stance|guard|block|hold|idle)\b/.test(text)) return "stationary";
   return "direct";

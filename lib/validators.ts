@@ -7,7 +7,7 @@ export const generateRequestSchema = z.object({
   durationSeconds: z.number().int().min(8).max(60),
   intensity: z.enum(["high", "extreme"]),
   model: z.enum(["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"]).optional(),
-  directorSkills: z.array(z.enum(DIRECTOR_SKILLS.map((skill) => skill.id) as [typeof DIRECTOR_SKILLS[number]["id"], ...typeof DIRECTOR_SKILLS[number]["id"][]])).min(1).max(9).default(DIRECTOR_SKILLS.map((skill) => skill.id))
+  directorSkills: z.array(z.enum(DIRECTOR_SKILLS.map((skill) => skill.id) as [typeof DIRECTOR_SKILLS[number]["id"], ...typeof DIRECTOR_SKILLS[number]["id"][]])).min(1).max(10).default(DIRECTOR_SKILLS.map((skill) => skill.id))
 });
 
 const plannedPoseSchema = z.object({
@@ -23,7 +23,9 @@ const plannedPoseSchema = z.object({
   leftThigh: z.number().min(-150).max(150),
   leftShin: z.number().min(-150).max(150),
   rightThigh: z.number().min(-150).max(150),
-  rightShin: z.number().min(-150).max(150)
+  rightShin: z.number().min(-150).max(150),
+  deformX: z.number().min(0.78).max(1.24).optional(),
+  deformY: z.number().min(0.78).max(1.24).optional()
 }).strict();
 
 
@@ -70,6 +72,7 @@ export const storyboardSchema = z.object({
       effect: z.string().trim().min(1).max(100),
       impact: z.number().int().min(1).max(5),
       actionType: z.enum(["attack", "defense", "movement", "reaction", "clash", "stance", "environment"]).default("attack"),
+      combatStyle: z.enum(["martial-arts", "speedster", "aerial", "heavy", "weapon", "energy", "tactical", "environmental"]).optional(),
       targetActor: z.enum(["vector", "raze", "none"]).default("none"),
       reaction: z.enum(["none", "block", "dodge", "recoil", "heavy-recoil", "launch", "stagger", "counter"]).default("none"),
       trajectory: z.enum(["direct", "arc", "sweep", "dash", "backstep", "jump", "fall", "stationary"]).default("direct"),
