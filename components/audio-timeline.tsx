@@ -19,17 +19,20 @@ interface AudioTimelineProps {
   musicVolume: number;
   dialogueVolume: number;
   foleyTracks: Array<{ id: string; name: string; volume: number; startFrame: number }>;
+  foleyTrackCount: number;
+  unassignedFoleyTracks: Array<{ id: string; name: string }>;
   onImportAudio: (kind: "music" | "dialogue" | "foley", file: File) => void;
   onClearAudio: (kind: "music" | "dialogue") => void;
   onTrackVolumeChange: (kind: "music" | "dialogue", value: number) => void;
   onRemoveFoleyTrack: (id: string) => void;
+  onAssignFoleyTrack: (id: string) => void;
   onFoleyVolumeChange: (id: string, value: number) => void;
   onFoleyStartFrameChange: (id: string, frame: number) => void;
 }
 
 const SOUNDS: SoundCue[] = ["none", "whoosh", "punch", "kick", "block", "energy", "explosion", "footstep"];
 
-export function AudioTimeline({ beats, durationFrames, selectedBeatId, masterVolume, onMasterVolumeChange, onSelectBeat, onUpdateBeat, onPreviewSound, musicTrackName, dialogueTrackName, foleyTracks, musicVolume, dialogueVolume, onImportAudio, onClearAudio, onTrackVolumeChange, onRemoveFoleyTrack, onFoleyVolumeChange, onFoleyStartFrameChange }: AudioTimelineProps) {
+export function AudioTimeline({ beats, durationFrames, selectedBeatId, masterVolume, onMasterVolumeChange, onSelectBeat, onUpdateBeat, onPreviewSound, musicTrackName, dialogueTrackName, foleyTracks, foleyTrackCount, unassignedFoleyTracks, musicVolume, dialogueVolume, onImportAudio, onClearAudio, onTrackVolumeChange, onRemoveFoleyTrack, onAssignFoleyTrack, onFoleyVolumeChange, onFoleyStartFrameChange }: AudioTimelineProps) {
   const musicInputRef = useRef<HTMLInputElement>(null);
   const dialogueInputRef = useRef<HTMLInputElement>(null);
   const foleyInputRef = useRef<HTMLInputElement>(null);
@@ -56,14 +59,22 @@ export function AudioTimeline({ beats, durationFrames, selectedBeatId, masterVol
         </div>
         <div className="external-audio-track foley-track">
           <input ref={foleyInputRef} type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac" hidden onChange={(event) => { handleFile("foley", event.target.files?.[0]); event.currentTarget.value = ""; }} />
-          <div className="external-audio-track-head"><AudioLines size={14}/><strong>FOLEY / SFX</strong><span>{foleyTracks.length} clips · max 24</span><button type="button" className="icon-button" aria-label="Import Foley audio" onClick={() => foleyInputRef.current?.click()}><Upload size={13}/></button></div>
+          <div className="external-audio-track-head"><AudioLines size={14}/><strong>FOLEY / SFX</strong><span>{foleyTracks.length} in scene · {foleyTrackCount}/24 session</span><button type="button" className="icon-button" aria-label="Import Foley audio" onClick={() => foleyInputRef.current?.click()}><Upload size={13}/></button></div>
           {foleyTracks.length ? foleyTracks.map((track) => <div className="foley-clip-row" key={track.id}>
             <div className="external-audio-track-head"><strong title={track.name}>{track.name}</strong><button type="button" className="icon-button danger" aria-label={`Remove ${track.name}`} onClick={() => onRemoveFoleyTrack(track.id)}><X size={13}/></button></div>
             <label className="external-audio-volume"><span>Volume</span><input type="range" min={0} max={1} step={0.05} value={track.volume} onChange={(event) => onFoleyVolumeChange(track.id, Number(event.target.value))}/><output>{Math.round(track.volume * 100)}%</output></label>
             <label className="external-audio-volume"><span>Start</span><input type="range" min={0} max={Math.max(0, durationFrames - 1)} step={1} value={Math.min(track.startFrame, Math.max(0, durationFrames - 1))} onChange={(event) => onFoleyStartFrameChange(track.id, Number(event.target.value))}/><output>F{track.startFrame}</output></label>
           </div>) : <p className="empty-hint">No Foley clips yet. Generate AI Foley in the Visual Generation panel or import an audio file.</p>}
+          {unassignedFoleyTracks.length ? <div className="foley-unassigned-list" role="group" aria-label="Unassigned Foley clips">
+            <div className="subsection-heading"><strong>UNASSIGNED CLIPS</strong><span>Owning scene deleted or unavailable</span></div>
+            {unassignedFoleyTracks.map((track) => <div className="foley-unassigned-row" key={track.id}>
+              <span title={track.name}>{track.name}</span>
+              <button type="button" className="rig-action" onClick={() => onAssignFoleyTrack(track.id)}>Assign to current scene</button>
+              <button type="button" className="icon-button danger" aria-label={`Remove unassigned ${track.name}`} onClick={() => onRemoveFoleyTrack(track.id)}><X size={13}/></button>
+            </div>)}
+          </div> : null}
         </div>
-        <p className="panel-description">Up to 24 Foley clips are mixed independently with individual gain and start frame. Imported and generated audio is session-only; re-import it after reloading.</p>
+        <p className="panel-description">Up to 24 Foley clips are mixed independently with individual gain and scene-local start frame. Clips follow their scene when scenes are reordered. Imported and generated audio is session-only; re-import it after reloading.</p>
       </div>
       <div className="audio-track-ruler"><span>00:00</span><span>{(durationFrames / 24).toFixed(1)}s</span></div>
       <div className="audio-track-lane">

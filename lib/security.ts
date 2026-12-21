@@ -1,20 +1,3 @@
-export const MIN_ACCESS_CODE_LENGTH = 16;
-
-const PLACEHOLDER_PATTERN = /^(?:replace|change|change[-_ ]?me|your|example|default|todo|demo|sample|placeholder|put[-_ ]?your|insert[-_ ]|set[-_ ]?me|use[-_ ]?a[-_ ]?long|use[-_ ]?your)[-_ ]/i;
-const KNOWN_PLACEHOLDERS = new Set([
-  "use_a_long_random_secret_here",
-  "your_private_access_code",
-  "replace_with_at_least_16_random_characters",
-  "change_me_to_a_random_secret",
-  "insert_a_random_secret_here"
-]);
-
-export function isAccessCodeConfigured(value: string | undefined): value is string {
-  if (typeof value !== "string" || value !== value.trim() || value.length < MIN_ACCESS_CODE_LENGTH || value.length > 512) return false;
-  return !PLACEHOLDER_PATTERN.test(value) && !KNOWN_PLACEHOLDERS.has(value.toLowerCase());
-}
-
-
 const API_KEY_PLACEHOLDER_PATTERN = /^(?:gsk_)?(?:replace|your|example|default|todo|demo|sample|placeholder|put[-_ ]?your|insert[-_ ]|set[-_ ]?me)[-_ ]/i;
 const KNOWN_API_KEY_PLACEHOLDERS = new Set([
   "gsk_replace_this_with_your_key",
@@ -29,4 +12,13 @@ export function isGroqApiKeyConfigured(value: string | undefined): value is stri
   if (typeof value !== "string" || !value.trim()) return false;
   const normalized = value.trim().toLowerCase();
   return !API_KEY_PLACEHOLDER_PATTERN.test(normalized) && !KNOWN_API_KEY_PLACEHOLDERS.has(normalized);
+}
+
+
+const API_KEY_MEDIA_PLACEHOLDER_PATTERN = /(?:^|[_-])(?:replace|your|example|placeholder|todo|demo|sample|insert|setme)(?:[_-]|$)/i;
+
+/** Shared browser/server guard for personal media-provider credentials. */
+export function isMediaApiKeyConfigured(value: string | undefined): value is string {
+  const key = value?.trim();
+  return Boolean(key && key.length <= 1024 && !API_KEY_MEDIA_PLACEHOLDER_PATTERN.test(key));
 }

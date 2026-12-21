@@ -2,15 +2,19 @@
 
 import { useEffect, useRef } from "react";
 import type { MutableRefObject, PointerEvent as ReactPointerEvent } from "react";
-import type { AnimationBeat, CharacterId, CharacterProportionSet, FootLocks, RigHandleId, RigKeyframe, RigPose, VfxCue } from "@/lib/types";
+import type { AnimationBeat, CharacterId, CharacterProportionSet, CharacterLookSet, CharacterStyleKeyframe, FootLocks, RigHandleId, RigKeyframe, RigPose, VfxCue, VectorDrawingCel } from "@/lib/types";
+import { resolveDrawingStrokesAtFrame } from "@/lib/drawing-cel";
+import { drawRasterLayersAtFrame, preloadDrawingRasterCels } from "@/lib/drawing-raster";
 import { normalizeBeatMetadata } from "@/lib/beat-metadata";
 import { CANVAS_HEIGHT, CANVAS_WIDTH, FLOOR_Y, evaluateRigPose } from "@/lib/rig-engine";
 import { detectRigCollisions, getRigGeometry, moveRigHandle, nearestRigHandle, type Vec2 } from "@/lib/rig-geometry";
 import { buildCombatVolumes, detectCombatContact } from "@/lib/combat-engine";
-import { getPropActionDirection } from "@/lib/environment-motion";
-import { classifyMotionFamily } from "@/lib/motion-engine";
+import { createRigidBodyTimelineSimulator, getPropActionDirection, isPropConstructedAtFrame, type RigidBody2D, type RigidBodyImpulseEvent, type ResolvedRigidBody2D, type RigidBodyJoint2D } from "@/lib/environment-motion";
+import { deriveCombatImpactReactionPose, deriveSecondaryMotionPose, getImpactEnvelope, samplePoseDynamics } from "@/lib/animation-dynamics";
+import { classifyCombatStyle, classifyMotionFamily } from "@/lib/motion-engine";
 import { applyCameraTransform, cameraScreenToWorld, evaluateCamera, projectStagePoint, type CameraKeyframe } from "@/lib/camera";
-import type { EnvironmentProp, SceneEnvironment } from "@/lib/types";
+import type { EnvironmentJoint, EnvironmentProp, SceneEnvironment } from "@/lib/types";
+import { DEFAULT_CHARACTER_LOOKS, evaluateCharacterStyle, normalizeCharacterLook } from "@/lib/character-design";
 
 interface AnimationPreviewProps {
   frame: number;
@@ -31,6 +35,10 @@ interface AnimationPreviewProps {
   cameraKeyframes?: CameraKeyframe[];
   environment?: SceneEnvironment;
   environmentProps?: EnvironmentProp[];
+  environmentJoints?: EnvironmentJoint[];
+  drawingCels?: VectorDrawingCel[];
+  characterLooks?: CharacterLookSet;
+  characterStyleKeyframes?: CharacterStyleKeyframe[];
   footLocks?: FootLocks;
   onEditStart?: () => void;
   onPoseChange?: (actor: CharacterId, pose: RigPose, footLocks?: FootLocks) => void;
@@ -38,6 +46,8 @@ interface AnimationPreviewProps {
 }
 
 type Point = { x: number; y: number };
+
+const environmentPhysicsCache = new WeakMap<EnvironmentProp[], { signature: string; getFrame: (frame: number) => ResolvedRigidBody2D[] }>();
 
 function line(ctx: CanvasRenderingContext2D, a: Point, b: Point, width: number, color: string, alpha = 1) {
   ctx.save();
@@ -60,9 +70,10 @@ function drawJoint(ctx: CanvasRenderingContext2D, point: Point, radius: number, 
   ctx.fill();
 }
 
-function drawCharacter(ctx: CanvasRenderingContext2D, pose: RigPose, actor: CharacterId, proportions?: CharacterProportionSet[CharacterId]) {
+function drawCharacter(ctx: CanvasRenderingContext2D, pose: RigPose, actor: CharacterId, proportions?: CharacterProportionSet[CharacterId], lookInput?: CharacterLookSet[CharacterId]) {
   const vector = actor === "vector";
-  const accent = vector ? "#15C5EF" : "#FF6847";
+  const look = normalizeCharacterLook(lookInput ?? DEFAULT_CHARACTER_LOOKS[actor], actor);
+  const accent = look.accentColor;
   const dimensions = proportions ?? { headScale: 1, torsoScale: 1, armScale: 1, legScale: 1, limbScale: 1 };
   const points = getRigGeometry(pose, actor, dimensions);
   const { hip, shoulder, head, leftElbow, leftHand, rightElbow, rightHand, leftKnee, leftFoot, rightKnee, rightFoot } = points;
@@ -130,16 +141,117 @@ function drawCharacter(ctx: CanvasRenderingContext2D, pose: RigPose, actor: Char
   }
   ctx.restore();
 
-  for (const point of [leftHand, rightHand, leftFoot, rightFoot]) {
-    ctx.save();
-    ctx.shadowColor = accent;
-    ctx.shadowBlur = 8;
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 3.5;
-    ctx.beginPath();
-    ctx.arc(point.x, point.y, 5.5, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
+  drawDesignedHand(ctx, leftElbow, leftHand, look.handStyle, accent);
+  drawDesignedHand(ctx, rightElbow, rightHand, look.handStyle, accent);
+  for (const point of [leftFoot, rightFoot]) {
+    ctx.save(); ctx.shadowColor = accent; ctx.shadowBlur = 8; ctx.strokeStyle = accent; ctx.lineWidth = 3.5;
+    ctx.beginPath(); ctx.arc(point.x, point.y, 5.5, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+  }
+  drawCharacterFace(ctx, head, pose, look.faceStyle, accent, vector ? 20 : 22);
+}
+
+function drawDesignedHand(ctx: CanvasRenderingContext2D, elbow: Point, hand: Point, style: string, accent: string) {
+  const dx = hand.x - elbow.x; const dy = hand.y - elbow.y;
+  const angle = Math.atan2(dy, dx);
+  ctx.save(); ctx.translate(hand.x, hand.y); ctx.rotate(angle); ctx.strokeStyle = accent; ctx.fillStyle = "#080B11";
+  ctx.lineWidth = 2.8; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.shadowColor = accent; ctx.shadowBlur = 7;
+  if (style === "energy") {
+    ctx.beginPath(); ctx.arc(0, 0, 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, 0, 3.2, 0, Math.PI * 2); ctx.fillStyle = accent; ctx.fill();
+  } else if (style === "open") {
+    ctx.beginPath(); ctx.ellipse(1, 0, 6, 7, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    for (let index = -1; index <= 2; index += 1) { const x = index * 3.4; ctx.beginPath(); ctx.moveTo(x, -4); ctx.lineTo(x + 1, -12 - (index === 0 ? 2 : 0)); ctx.stroke(); }
+    ctx.beginPath(); ctx.moveTo(-4, 1); ctx.lineTo(-10, -4); ctx.stroke();
+  } else if (style === "blade") {
+    ctx.beginPath(); ctx.moveTo(-5, -5); ctx.lineTo(5, -4); ctx.lineTo(13, 0); ctx.lineTo(5, 5); ctx.lineTo(-5, 5); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, -3); ctx.lineTo(12, 0); ctx.stroke();
+  } else {
+    ctx.beginPath(); ctx.arc(0, 0, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-3, -4); ctx.lineTo(3, -4); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawCharacterFace(ctx: CanvasRenderingContext2D, head: Point, pose: RigPose, style: string, accent: string, radius: number) {
+  if (style === "none") return;
+  const facing = pose.facing === -1 ? -1 : 1;
+  ctx.save(); ctx.translate(head.x, head.y); ctx.rotate((pose.rootRotation + pose.headRotation) * Math.PI / 180); ctx.scale(facing, 1);
+  ctx.shadowColor = accent; ctx.shadowBlur = 5; ctx.strokeStyle = accent; ctx.fillStyle = accent; ctx.lineWidth = 2.4; ctx.lineCap = "round";
+  if (style === "visor") {
+    ctx.fillStyle = "rgba(7,12,22,.95)"; ctx.fillRect(1, -5, radius * 0.72, 9); ctx.strokeRect(1, -5, radius * 0.72, 9);
+    ctx.fillStyle = accent; ctx.fillRect(5, -2, radius * 0.48, 2);
+  } else if (style === "eyes") {
+    ctx.beginPath(); ctx.arc(5, -4, 2, 0, Math.PI * 2); ctx.arc(13, -4, 2, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(6, 6); ctx.lineTo(13, 6); ctx.stroke();
+  } else if (style === "angry") {
+    ctx.beginPath(); ctx.moveTo(3, -8); ctx.lineTo(8, -5); ctx.moveTo(13, -8); ctx.lineTo(18, -5); ctx.stroke();
+    ctx.beginPath(); ctx.arc(8, -3, 1.8, 0, Math.PI * 2); ctx.arc(16, -3, 1.8, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(7, 7); ctx.lineTo(16, 5); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+type DrawingActorLayers = { raster: HTMLCanvasElement; vector: HTMLCanvasElement };
+const drawingOverlayCache = new WeakMap<HTMLCanvasElement, Record<CharacterId, DrawingActorLayers>>();
+
+function drawVectorDrawingCels(ctx: CanvasRenderingContext2D, drawingCels: VectorDrawingCel[] | undefined, frame: number) {
+  if (!drawingCels?.length) return;
+  let overlays = drawingOverlayCache.get(ctx.canvas);
+  if (!overlays) {
+    const createLayer = () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = CANVAS_WIDTH;
+      canvas.height = CANVAS_HEIGHT;
+      return canvas;
+    };
+    overlays = {
+      vector: { raster: createLayer(), vector: createLayer() },
+      raze: { raster: createLayer(), vector: createLayer() }
+    };
+    drawingOverlayCache.set(ctx.canvas, overlays);
+  }
+
+  // Each actor has separate raster and vector surfaces. A vector eraser only
+  // cuts vector ink for its own actor; it cannot erase the actor's raster cel,
+  // the guide layer, or the other fighter's drawing.
+  for (const actor of ["vector", "raze"] as const) {
+    const actorLayers = overlays[actor];
+    const raster = actorLayers.raster.getContext("2d");
+    const vector = actorLayers.vector.getContext("2d");
+    if (!raster || !vector) continue;
+    raster.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+    vector.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+    drawRasterLayersAtFrame(raster, drawingCels, actor, frame, CANVAS_WIDTH, CANVAS_HEIGHT);
+    const strokes = resolveDrawingStrokesAtFrame(drawingCels, actor, frame);
+    for (const stroke of strokes) {
+      if (stroke.points.length < 2) continue;
+      vector.save();
+      vector.globalCompositeOperation = stroke.tool === "eraser" ? "destination-out" : "source-over";
+      vector.strokeStyle = stroke.color;
+      vector.lineWidth = stroke.size;
+      vector.lineCap = "round";
+      vector.lineJoin = "round";
+      if (stroke.points.some((point) => point.pressure !== undefined)) {
+        for (let index = 1; index < stroke.points.length; index += 1) {
+          const from = stroke.points[index - 1];
+          const to = stroke.points[index];
+          const pressure = Math.max(0.08, Math.min(1, ((from.pressure ?? 0.5) + (to.pressure ?? 0.5)) / 2));
+          vector.lineWidth = stroke.size * pressure;
+          vector.beginPath();
+          vector.moveTo(from.x, from.y);
+          vector.lineTo(to.x, to.y);
+          vector.stroke();
+        }
+      } else {
+        vector.beginPath();
+        vector.moveTo(stroke.points[0].x, stroke.points[0].y);
+        for (let index = 1; index < stroke.points.length; index += 1) vector.lineTo(stroke.points[index].x, stroke.points[index].y);
+        vector.stroke();
+      }
+      vector.restore();
+    }
+    ctx.drawImage(actorLayers.raster, 0, 0);
+    ctx.drawImage(actorLayers.vector, 0, 0);
   }
 }
 
@@ -329,19 +441,70 @@ function drawSmearFrame(ctx: CanvasRenderingContext2D, from: RigPose, to: RigPos
   const current = getRigGeometry(to, actor, proportions);
   const accent = actor === "vector" ? "#13BFEA" : "#F36A4D";
   ctx.save();
-  ctx.globalAlpha = 0.22;
-  ctx.strokeStyle = accent;
-  ctx.fillStyle = accent;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   const pairs: Array<[Point, Point, number]> = [
     [previous.leftHand, current.leftHand, 12], [previous.rightHand, current.rightHand, 12],
     [previous.leftFoot, current.leftFoot, 15], [previous.rightFoot, current.rightFoot, 15],
-    [previous.head, current.head, 18]
+    [previous.leftElbow, current.leftElbow, 8], [previous.rightElbow, current.rightElbow, 8],
+    [previous.head, current.head, 10]
   ];
-  for (const [a, b, width] of pairs) {
-    if (Math.hypot(b.x - a.x, b.y - a.y) < 5) continue;
-    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineWidth = width; ctx.stroke();
+  for (const [a, b, baseWidth] of pairs) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const distance = Math.hypot(dx, dy);
+    // Smear is an accent for fast movement, not a permanent outline on every limb.
+    if (!Number.isFinite(distance) || distance < 8) continue;
+    const alpha = Math.min(0.28, 0.08 + (distance - 8) / 150);
+    const thickness = Math.max(3, Math.min(baseWidth, distance * 0.34));
+    const nx = -dy / distance * thickness;
+    const ny = dx / distance * thickness;
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.moveTo(a.x + nx, a.y + ny);
+    ctx.lineTo(b.x + nx * 0.16, b.y + ny * 0.16);
+    ctx.lineTo(b.x - nx * 0.16, b.y - ny * 0.16);
+    ctx.lineTo(a.x - nx, a.y - ny);
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalAlpha = alpha * 0.65;
+    ctx.strokeStyle = "#FFFFFF";
+    ctx.lineWidth = Math.max(1, thickness * 0.12);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawImpactFrame(ctx: CanvasRenderingContext2D, x: number, y: number, power: number, color: string, envelope: number) {
+  if (envelope <= 0) return;
+  const strength = Math.max(1, Math.min(5, power));
+  const radius = 10 + strength * 7 + envelope * 8;
+  ctx.save();
+  ctx.globalCompositeOperation = "screen";
+  ctx.globalAlpha = 0.12 + envelope * 0.58;
+  const flash = ctx.createRadialGradient(x, y, 1, x, y, radius * 1.9);
+  flash.addColorStop(0, "rgba(255,255,255,.92)");
+  flash.addColorStop(0.35, color);
+  flash.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = flash;
+  ctx.beginPath();
+  ctx.arc(x, y, radius * 1.9, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = envelope * 0.88;
+  ctx.strokeStyle = "#FFFFFF";
+  ctx.lineWidth = 2 + strength * 0.7;
+  for (let index = 0; index < 12; index += 1) {
+    const angle = index * Math.PI / 6 + 0.08;
+    const inner = radius * (0.55 + (index % 3) * 0.08);
+    const outer = radius + 9 + (index % 4) * 5;
+    ctx.beginPath();
+    ctx.moveTo(x + Math.cos(angle) * inner, y + Math.sin(angle) * inner);
+    ctx.lineTo(x + Math.cos(angle) * outer, y + Math.sin(angle) * outer);
+    ctx.stroke();
   }
   ctx.restore();
 }
@@ -418,6 +581,89 @@ function drawEnvironmentBackground(ctx: CanvasRenderingContext2D, environment: S
     ctx.strokeStyle = "rgba(116,120,255,.2)"; ctx.lineWidth = 2;
     for (let i = 0; i < 5; i += 1) { ctx.beginPath(); ctx.ellipse(480, 235, 105 + i * 46, 42 + i * 20, frame * 0.001, 0, Math.PI * 2); ctx.stroke(); }
     ctx.fillStyle = "rgba(15,24,48,.8)"; ctx.fillRect(0, 416, 960, 124);
+  } else if (kind === "training-arena") {
+    // Purpose-built cinematic sparring hall instead of the old white debug grid.
+    gradient.addColorStop(0, "#071321");
+    gradient.addColorStop(0.58, "#14263A");
+    gradient.addColorStop(1, "#1B2937");
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+    const centerGlow = ctx.createRadialGradient(480, 265, 24, 480, 265, 430);
+    centerGlow.addColorStop(0, "rgba(73,160,190,.18)");
+    centerGlow.addColorStop(0.5, "rgba(38,87,118,.08)");
+    centerGlow.addColorStop(1, "rgba(5,12,22,0)");
+    ctx.fillStyle = centerGlow;
+    ctx.fillRect(0, 0, CANVAS_WIDTH, FLOOR_Y);
+
+    // Distant arena architecture and light boxes create a readable sense of scale.
+    ctx.fillStyle = "rgba(3,9,17,.58)";
+    ctx.fillRect(0, 70, CANVAS_WIDTH, 270);
+    for (let index = 0; index < 9; index += 1) {
+      const x = 28 + index * 113;
+      const width = index % 3 === 0 ? 70 : 42;
+      const height = 118 + ((index * 37 + sceneIndex * 13) % 92);
+      ctx.fillStyle = index % 2 ? "rgba(25,48,69,.9)" : "rgba(18,38,57,.94)";
+      ctx.fillRect(x, 340 - height, width, height);
+      ctx.fillStyle = index % 2 ? "rgba(77,197,226,.16)" : "rgba(255,111,84,.13)";
+      ctx.fillRect(x + 7, 340 - height + 12, width - 14, 3);
+      for (let row = 0; row < 3; row += 1) {
+        ctx.fillStyle = "rgba(139,177,205,.09)";
+        ctx.fillRect(x + 8, 340 - height + 27 + row * 19, width - 16, 2);
+      }
+    }
+
+    // Overhead trusses and broad spotlights, kept soft so the fighters remain dominant.
+    ctx.strokeStyle = "rgba(126,163,190,.16)";
+    ctx.lineWidth = 8;
+    ctx.beginPath(); ctx.moveTo(0, 54); ctx.lineTo(CANVAS_WIDTH, 54); ctx.stroke();
+    ctx.lineWidth = 2;
+    for (let index = 0; index <= 8; index += 1) {
+      const x = index * 120;
+      ctx.beginPath(); ctx.moveTo(x, 52); ctx.lineTo(x + 54, 88); ctx.lineTo(x + 108, 52); ctx.stroke();
+    }
+    for (const spotlight of [{ x: 246, color: "rgba(61,205,235,.11)" }, { x: 714, color: "rgba(255,111,84,.10)" }]) {
+      const beam = ctx.createLinearGradient(spotlight.x, 70, spotlight.x + (spotlight.x < 480 ? 105 : -105), FLOOR_Y);
+      beam.addColorStop(0, spotlight.color); beam.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = beam;
+      ctx.beginPath();
+      ctx.moveTo(spotlight.x - 16, 70); ctx.lineTo(spotlight.x + 16, 70);
+      ctx.lineTo(spotlight.x + (spotlight.x < 480 ? 135 : -135), FLOOR_Y); ctx.lineTo(spotlight.x + (spotlight.x < 480 ? -135 : 135), FLOOR_Y);
+      ctx.closePath(); ctx.fill();
+    }
+
+    // Dark raised platform with perspective seams and character-colour edge lights.
+    const floor = ctx.createLinearGradient(0, FLOOR_Y, 0, CANVAS_HEIGHT);
+    floor.addColorStop(0, "#1b2b3a"); floor.addColorStop(1, "#070d15");
+    ctx.fillStyle = floor;
+    ctx.fillRect(0, FLOOR_Y, CANVAS_WIDTH, CANVAS_HEIGHT - FLOOR_Y);
+    ctx.fillStyle = "rgba(141,183,211,.46)";
+    ctx.fillRect(0, FLOOR_Y, CANVAS_WIDTH, 2);
+    ctx.strokeStyle = "rgba(113,153,180,.13)";
+    ctx.lineWidth = 1;
+    for (let index = -6; index <= 6; index += 1) {
+      ctx.beginPath(); ctx.moveTo(480 + index * 10, FLOOR_Y + 2); ctx.lineTo(480 + index * 90, CANVAS_HEIGHT); ctx.stroke();
+    }
+    for (let y = 438; y < CANVAS_HEIGHT; y += 24) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(CANVAS_WIDTH, y); ctx.stroke();
+    }
+    const cyanEdge = ctx.createLinearGradient(0, 0, 280, 0);
+    cyanEdge.addColorStop(0, "rgba(61,215,248,.78)"); cyanEdge.addColorStop(1, "rgba(61,215,248,0)");
+    ctx.fillStyle = cyanEdge; ctx.fillRect(0, FLOOR_Y, 310, 3);
+    const redEdge = ctx.createLinearGradient(CANVAS_WIDTH, 0, CANVAS_WIDTH - 280, 0);
+    redEdge.addColorStop(0, "rgba(255,116,84,.72)"); redEdge.addColorStop(1, "rgba(255,116,84,0)");
+    ctx.fillStyle = redEdge; ctx.fillRect(650, FLOOR_Y, 310, 3);
+
+    // Sparse dust motes move slowly through the light cones.
+    ctx.save();
+    for (let index = 0; index < 28; index += 1) {
+      const x = (index * 149 + frame * (index % 2 ? 0.12 : -0.08) + 9600) % CANVAS_WIDTH;
+      const y = 104 + ((index * 67 + sceneIndex * 23) % 270);
+      ctx.globalAlpha = 0.1 + (index % 4) * 0.035;
+      ctx.fillStyle = index % 2 ? "#67d7ef" : "#ff9677";
+      ctx.fillRect(x, y, index % 7 === 0 ? 2.5 : 1.4, index % 7 === 0 ? 2.5 : 1.4);
+    }
+    ctx.restore();
   } else {
     gradient.addColorStop(0, "#F6F8FB"); gradient.addColorStop(1, "#E8EEF5");
     ctx.fillStyle = gradient; ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
@@ -429,7 +675,7 @@ function drawEnvironmentBackground(ctx: CanvasRenderingContext2D, environment: S
   }
 }
 
-function drawPropShape(ctx: CanvasRenderingContext2D, prop: EnvironmentProp, frame: number, broken: boolean, reveal: number, offsetX = 0, actionAge = 0) {
+function drawPropShape(ctx: CanvasRenderingContext2D, prop: EnvironmentProp, frame: number, broken: boolean, reveal: number, offsetX = 0, actionAge = 0, rotation = 0) {
   if (broken) {
     if (actionAge > 32) return;
     ctx.save(); ctx.globalAlpha = 0.9 * Math.max(0, 1 - actionAge / 32);
@@ -445,7 +691,9 @@ function drawPropShape(ctx: CanvasRenderingContext2D, prop: EnvironmentProp, fra
   }
   if (reveal <= 0) return;
   const x = prop.x + offsetX; const y = prop.y; const w = prop.width; const h = prop.height;
-  ctx.save(); ctx.globalAlpha = reveal;
+  ctx.save();
+  if (Number.isFinite(rotation) && Math.abs(rotation) > 0.0001) { ctx.translate(x + w / 2, y + h / 2); ctx.rotate(rotation); ctx.translate(-(x + w / 2), -(y + h / 2)); }
+  ctx.globalAlpha = reveal;
   if (prop.type === "block") {
     ctx.fillStyle = prop.color; ctx.fillRect(x, y, w, h);
     ctx.fillStyle = "rgba(255,255,255,.24)"; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 10, y - 9); ctx.lineTo(x + w + 10, y - 9); ctx.lineTo(x + w, y); ctx.closePath(); ctx.fill();
@@ -488,11 +736,66 @@ function drawPropShape(ctx: CanvasRenderingContext2D, prop: EnvironmentProp, fra
   ctx.restore();
 }
 
-function drawEnvironmentProps(ctx: CanvasRenderingContext2D, props: EnvironmentProp[] | undefined, beats: AnimationBeat[], activeBeat: AnimationBeat | undefined, frame: number, keyframes: RigKeyframe[], characterProportions?: CharacterProportionSet) {
+function drawEnvironmentProps(ctx: CanvasRenderingContext2D, props: EnvironmentProp[] | undefined, beats: AnimationBeat[], activeBeat: AnimationBeat | undefined, frame: number, keyframes: RigKeyframe[], characterProportions?: CharacterProportionSet, environmentJoints?: RigidBodyJoint2D[]) {
   if (!props?.length) return;
+  type PropDrawOperation = {
+    prop: EnvironmentProp;
+    actionAge: number;
+    broken: boolean;
+    reveal: number;
+    opacity: number;
+    rotation: number;
+    action: string;
+    triggered: boolean;
+    live: boolean;
+  };
+  const solidTypes = new Set<EnvironmentProp["type"]>(["block", "crate", "platform", "panel", "window", "data-cube"]);
+  const massByType: Record<EnvironmentProp["type"], number> = {
+    block: 3.5, crate: 1.4, platform: 0, panel: 2.2, window: 1.1, portal: 0,
+    button: 0, "data-cube": 1.8, cursor: 0, selection: 0, timeline: 0, brush: 0, eraser: 0
+  };
+  const operations: PropDrawOperation[] = [];
+  const firstLifecycleAction = (propId: string) => beats
+    .filter((beat) => beat.environmentTargetId === propId && (beat.environmentAction === "build" || beat.environmentAction === "break" || beat.environmentAction === "fracture"))
+    .slice()
+    .sort((a, b) => {
+      const frameA = a.startFrame + Math.round((a.endFrame - a.startFrame) * (a.contactRatio ?? 0.68));
+      const frameB = b.startFrame + Math.round((b.endFrame - b.startFrame) * (b.contactRatio ?? 0.68));
+      return frameA - frameB;
+    })[0];
+  const physicsBodies: RigidBody2D[] = props.filter((prop) => solidTypes.has(prop.type)).map((prop) => ({
+    id: prop.id, x: prop.x, y: prop.y, width: prop.width, height: prop.height,
+    velocityX: 0, velocityY: 0, mass: massByType[prop.type],
+    enabled: firstLifecycleAction(prop.id)?.environmentAction !== "build",
+    restitution: 0.22, friction: 0.28
+  }));
+  const physicsEvents: RigidBodyImpulseEvent[] = [];
+
   for (const prop of props) {
+    for (const beat of beats) {
+      if (beat.environmentTargetId !== prop.id || !beat.environmentAction || !["throw", "push", "bounce", "build", "break", "fracture"].includes(beat.environmentAction)) continue;
+      const contactFrame = beat.startFrame + Math.round((beat.endFrame - beat.startFrame) * (beat.contactRatio ?? 0.68));
+      const actorId: CharacterId = beat.actor === "raze" ? "raze" : "vector";
+      const actorPoseAtContact = evaluateRigPose(keyframes, actorId, contactFrame, characterProportions?.[actorId]);
+      const propCenterX = prop.x + prop.width / 2;
+      const direction = getPropActionDirection(actorPoseAtContact.rootX, propCenterX);
+      physicsEvents.push({ frame: contactFrame, id: prop.id, action: beat.environmentAction as "throw" | "push" | "bounce" | "build" | "break" | "fracture", direction, strength: beat.impact ?? 3 });
+    }
+
     const history = beats.filter((beat) => beat.environmentTargetId === prop.id && beat.environmentAction && beat.environmentAction !== "none")
       .sort((a, b) => a.startFrame - b.startFrame);
+    const firstLifecycle = history
+      .filter((beat) => beat.environmentAction === "build" || beat.environmentAction === "break" || beat.environmentAction === "fracture")
+      .slice()
+      .sort((a, b) => {
+        const frameA = a.startFrame + Math.round((a.endFrame - a.startFrame) * (a.contactRatio ?? 0.68));
+        const frameB = b.startFrame + Math.round((b.endFrame - b.startFrame) * (b.contactRatio ?? 0.68));
+        return frameA - frameB;
+      })[0];
+    const firstBuildFrame = firstLifecycle?.environmentAction === "build"
+      ? firstLifecycle.startFrame + Math.round((firstLifecycle.endFrame - firstLifecycle.startFrame) * (firstLifecycle.contactRatio ?? 0.68))
+      : undefined;
+    if (!isPropConstructedAtFrame(frame, firstBuildFrame, firstLifecycle?.environmentAction !== "build")) continue;
     const completed = history.filter((beat) => frame >= beat.startFrame + Math.round((beat.endFrame - beat.startFrame) * (beat.contactRatio ?? 0.68)));
     const latest = completed[completed.length - 1];
     const live = activeBeat?.environmentTargetId === prop.id && activeBeat.environmentAction && activeBeat.environmentAction !== "none" ? activeBeat : null;
@@ -503,46 +806,64 @@ function drawEnvironmentProps(ctx: CanvasRenderingContext2D, props: EnvironmentP
     const triggered = Boolean(actionBeat && progress >= contact);
     const contactFrame = actionBeat ? actionBeat.startFrame + Math.round((actionBeat.endFrame - actionBeat.startFrame) * contact) : frame;
     const actionAge = Math.max(0, frame - contactFrame);
-    const actorId: CharacterId = actionBeat?.actor === "raze" ? "raze" : "vector";
-    const actorPoseAtContact = actionBeat
-      ? evaluateRigPose(keyframes, actorId, contactFrame, characterProportions?.[actorId])
-      : null;
-    const propCenterX = prop.x + prop.width / 2;
-    const actionDirection = actorPoseAtContact
-      ? getPropActionDirection(actorPoseAtContact.rootX, propCenterX)
+
+    if (action === "build" && !triggered) continue;
+    const reveal = action === "build" && triggered
+      ? (latest === actionBeat && !live ? 1 : Math.min(1, (progress - contact) / Math.max(0.01, 1 - contact)))
       : 1;
-    if (action === "break") {
-      if (triggered) { drawPropShape(ctx, prop, frame, true, 1, 0, actionAge); continue; }
-      drawPropShape(ctx, prop, frame, false, 1); continue;
-    }
-    if (action === "throw") {
-      if (triggered) {
-        const fade = Math.max(0, 1 - actionAge / 38);
-        if (fade > 0) drawPropShape(ctx, { ...prop, x: prop.x + actionDirection * actionAge * 5, y: prop.y - actionAge * 2 + actionAge * actionAge * 0.08 }, frame, false, fade);
-        continue;
-      }
-      drawPropShape(ctx, prop, frame, false, 1); continue;
-    }
-    if (action === "build") {
-      if (!triggered) continue;
-      const reveal = latest === actionBeat && !live ? 1 : Math.min(1, (progress - contact) / Math.max(0.01, 1 - contact));
-      drawPropShape(ctx, prop, frame, false, reveal); continue;
-    }
-    let pushOffset = 0;
-    let bounceOffset = 0;
-    if (action === "push" && triggered) pushOffset = actionDirection * Math.min(70, Math.max(0, progress - contact) * 180);
-    if (action === "bounce" && triggered) bounceOffset = Math.sin(actionAge * 0.34) * Math.max(0, 1 - actionAge / 42) * 18;
+    operations.push({
+      prop, actionAge, broken: action === "break" && triggered, reveal,
+      opacity: 1, rotation: 0, action, triggered, live: Boolean(live)
+    });
+  }
+
+  // Build a stable event signature so edits to props, beat timing, direction or
+  // impact invalidate the cached simulation. Forward playback advances only
+  // newly reached frames; scrubbing backward reads an immutable snapshot.
+  const validJoints = (environmentJoints ?? []).filter((joint) => physicsBodies.some((body) => body.id === joint.bodyA) && physicsBodies.some((body) => body.id === joint.bodyB));
+  const signature = JSON.stringify({ physicsBodies, physicsEvents, validJoints });
+  let cache = environmentPhysicsCache.get(props);
+  if (!cache || cache.signature !== signature) {
+    cache = { signature, getFrame: createRigidBodyTimelineSimulator(physicsBodies, physicsEvents, FLOOR_Y, validJoints) };
+    environmentPhysicsCache.set(props, cache);
+  }
+  const resolvedById = new Map(cache.getFrame(frame).map((body) => [body.id, body]));
+
+  for (const operation of operations) {
+    const { prop, actionAge, action, triggered } = operation;
+    const body = resolvedById.get(prop.id);
+    const x = body?.x ?? prop.x;
+    const y = body?.y ?? prop.y;
+    const rotation = body?.rotation ?? operation.rotation;
     if (action === "activate" && triggered) {
-      ctx.save(); ctx.shadowColor = prop.color; ctx.shadowBlur = 28; ctx.globalAlpha = live ? 0.38 : 0.2; ctx.fillStyle = prop.color; ctx.fillRect(prop.x - 8, prop.y - 8, prop.width + 16, prop.height + 16); ctx.restore();
+      ctx.save(); ctx.shadowColor = prop.color; ctx.shadowBlur = 28; ctx.globalAlpha = 0.2; ctx.fillStyle = prop.color; ctx.fillRect(x - 8, y - 8, prop.width + 16, prop.height + 16); ctx.restore();
     }
     if (action === "interact" && triggered && actionAge < 36) {
       ctx.save(); ctx.globalAlpha = (1 - actionAge / 36) * 0.75; ctx.strokeStyle = prop.color; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.ellipse(prop.x + prop.width / 2, prop.y + prop.height / 2, 12 + actionAge * 2.2, 8 + actionAge * 1.2, 0, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+      ctx.beginPath(); ctx.ellipse(x + prop.width / 2, y + prop.height / 2, 12 + actionAge * 2.2, 8 + actionAge * 1.2, 0, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
     }
-    drawPropShape(ctx, { ...prop, y: prop.y - bounceOffset }, frame, false, 1, pushOffset);
+    if (action === "fracture" && triggered && body?.enabled === false) continue;
+    drawPropShape(ctx, { ...prop, x, y }, frame, operation.broken, operation.opacity, 0, actionAge, rotation);
+    if (body?.contacts.length && body.awake) {
+      const speed = Math.hypot(body.velocityX, body.velocityY);
+      if (speed > 0.9) {
+        ctx.save(); ctx.globalAlpha = Math.min(0.42, speed * 0.025); ctx.strokeStyle = prop.color; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(x + prop.width / 2 - 7, y + prop.height / 2); ctx.lineTo(x + prop.width / 2 + 7, y + prop.height / 2); ctx.stroke(); ctx.restore();
+      }
+    }
+  }
+
+  const propsById = new Map(props.map((prop) => [prop.id, prop]));
+  for (const body of cache.getFrame(frame)) {
+    const shardMatch = body.id.match(/^(.*):shard:[0-3]$/);
+    if (!shardMatch || body.enabled === false) continue;
+    const parent = propsById.get(shardMatch[1]);
+    if (!parent) continue;
+    drawPropShape(ctx, { ...parent, id: body.id, type: "block", x: body.x, y: body.y, width: body.width, height: body.height }, frame, false, 1, 0, 0, body.rotation ?? 0);
   }
 }
-function renderFrameFlat(ctx: CanvasRenderingContext2D, frame: number, totalFrames: number, sceneIndex: number, beats: AnimationBeat[], keyframes: RigKeyframe[], showMotionPaths: boolean, editorActor?: CharacterId, directManipulation = false, showCollisions = false, footLocks?: FootLocks, onionSkin = false, showCombatZones = false, selectedBeatId?: string | null, smearFrames = true, characterProportions?: CharacterProportionSet, cameraKeyframes?: CameraKeyframe[], environment?: SceneEnvironment, environmentProps?: EnvironmentProp[]) {
+
+function renderFrameFlat(ctx: CanvasRenderingContext2D, frame: number, totalFrames: number, sceneIndex: number, beats: AnimationBeat[], keyframes: RigKeyframe[], showMotionPaths: boolean, editorActor?: CharacterId, directManipulation = false, showCollisions = false, footLocks?: FootLocks, onionSkin = false, showCombatZones = false, selectedBeatId?: string | null, smearFrames = true, characterProportions?: CharacterProportionSet, cameraKeyframes?: CameraKeyframe[], environment?: SceneEnvironment, environmentProps?: EnvironmentProp[], drawingCels?: VectorDrawingCel[], characterLooks?: CharacterLookSet, characterStyleKeyframes?: CharacterStyleKeyframe[], environmentJoints?: EnvironmentJoint[]) {
   ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
   const background = ctx.createLinearGradient(0, 0, 0, CANVAS_HEIGHT);
   background.addColorStop(0, "#10172B");
@@ -555,7 +876,7 @@ function renderFrameFlat(ctx: CanvasRenderingContext2D, frame: number, totalFram
   applyCameraTransform(ctx, camera, frame);
   drawEnvironmentBackground(ctx, environment, frame, sceneIndex);
   const activeBeatRaw = beats.find((beat) => frame >= beat.startFrame && frame < beat.endFrame);
-  drawEnvironmentProps(ctx, environmentProps, beats, activeBeatRaw, frame, keyframes, characterProportions);
+  drawEnvironmentProps(ctx, environmentProps, beats, activeBeatRaw, frame, keyframes, characterProportions, environmentJoints);
 
   if (showMotionPaths) {
     drawMotionPath(ctx, keyframes, "vector");
@@ -564,8 +885,21 @@ function renderFrameFlat(ctx: CanvasRenderingContext2D, frame: number, totalFram
 
   const vector = evaluateRigPose(keyframes, "vector", frame, characterProportions?.vector);
   const raze = evaluateRigPose(keyframes, "raze", frame, characterProportions?.raze);
-  if (activeBeatRaw) {
-    const activeBeat = normalizeBeatMetadata(activeBeatRaw);
+  const activeBeat = activeBeatRaw ? normalizeBeatMetadata(activeBeatRaw) : null;
+  const contactFrame = activeBeat
+    ? activeBeat.startFrame + Math.round((activeBeat.endFrame - activeBeat.startFrame) * activeBeat.contactRatio)
+    : -1;
+  const impactEnvelope = activeBeat ? getImpactEnvelope(frame, contactFrame, 2.25) : 0;
+  let contactFlash: { x: number; y: number; power: number; color: string; envelope: number } | null = null;
+  const vectorPrevious = frame > 0 ? evaluateRigPose(keyframes, "vector", frame - 1, characterProportions?.vector) : undefined;
+  const vectorPreviousPrevious = frame > 1 ? evaluateRigPose(keyframes, "vector", frame - 2, characterProportions?.vector) : undefined;
+  const razePrevious = frame > 0 ? evaluateRigPose(keyframes, "raze", frame - 1, characterProportions?.raze) : undefined;
+  const razePreviousPrevious = frame > 1 ? evaluateRigPose(keyframes, "raze", frame - 2, characterProportions?.raze) : undefined;
+  const vectorImpact = activeBeat && impactEnvelope > 0 && activeBeat.targetActor === "vector" ? impactEnvelope * activeBeat.impact / 5 : 0;
+  const razeImpact = activeBeat && impactEnvelope > 0 && activeBeat.targetActor === "raze" ? impactEnvelope * activeBeat.impact / 5 : 0;
+  let vectorVisual = deriveSecondaryMotionPose(vectorPreviousPrevious, vectorPrevious, vector, "vector", vectorImpact);
+  let razeVisual = deriveSecondaryMotionPose(razePreviousPrevious, razePrevious, raze, "raze", razeImpact);
+  if (activeBeatRaw && activeBeat) {
     const attackerId: CharacterId = activeBeat.actor === "raze" ? "raze" : "vector";
     const targetId: CharacterId | null = activeBeat.targetActor === "none" ? null : activeBeat.targetActor ?? (attackerId === "vector" ? "raze" : "vector");
     const attackerPose = attackerId === "vector" ? vector : raze;
@@ -598,6 +932,54 @@ function renderFrameFlat(ctx: CanvasRenderingContext2D, frame: number, totalFram
       }
     }
     const progressToContact = Math.abs(progress - activeBeat.contactRatio);
+    if (targetPose && targetId && impactEnvelope > 0 && (activeBeat.actionType === "attack" || activeBeat.actionType === "clash")) {
+      const zones = activeBeat.combatZones ?? { enabled: true, hitRadius: 24 + Math.max(0, activeBeat.impact - 2) * 3, hurtRadius: 26 };
+      const attackVolume = family === "kick" ? `${strikingSide}-foot` : `${strikingSide}-hand`;
+      const contact = zones.enabled
+        ? detectCombatContact(attackerPose, attackerId, targetPose, targetId, zones.hitRadius, zones.hurtRadius, characterProportions?.[attackerId], characterProportions?.[targetId], [attackVolume])
+        : null;
+      if (contact?.hit) contactFlash = { x: contact.point.x, y: contact.point.y, power: activeBeat.impact, color, envelope: impactEnvelope };
+
+      // A confirmed geometric hit also drives a deterministic visual recoil.
+      // It is evaluated from the exact contact frame, so scrubbing and export
+      // produce identical results and saved rig/collision data stay unchanged.
+      if (zones.enabled && frame >= contactFrame) {
+        const contactAttacker = evaluateRigPose(keyframes, attackerId, contactFrame, characterProportions?.[attackerId]);
+        const contactTarget = evaluateRigPose(keyframes, targetId, contactFrame, characterProportions?.[targetId]);
+        const contactFacing = contactAttacker.facing ?? (contactAttacker.rootX <= contactTarget.rootX ? 1 : -1);
+        const contactSide = contactFacing >= 0 ? "right" : "left";
+        const contactFamily = classifyMotionFamily(activeBeat);
+        const contactVolume = contactFamily === "kick" ? `${contactSide}-foot` : `${contactSide}-hand`;
+        const verifiedContact = detectCombatContact(
+          contactAttacker, attackerId, contactTarget, targetId,
+          zones.hitRadius, zones.hurtRadius,
+          characterProportions?.[attackerId], characterProportions?.[targetId],
+          [contactVolume]
+        );
+        if (verifiedContact?.hit) {
+          const attackerBeforeContact = contactFrame > 0
+            ? evaluateRigPose(keyframes, attackerId, contactFrame - 1, characterProportions?.[attackerId])
+            : contactAttacker;
+          const velocity = samplePoseDynamics(attackerBeforeContact, contactAttacker);
+          const direction = contactTarget.rootX >= contactAttacker.rootX ? 1 : -1;
+          const combatStyle = classifyCombatStyle(activeBeat);
+          const reactionInput = {
+            frame, contactFrame, direction: direction as 1 | -1,
+            impact: activeBeat.impact,
+            attackerVelocityX: velocity.velocityX,
+            attackerVelocityY: velocity.velocityY,
+            reaction: activeBeat.reaction,
+            family: combatStyle === "heavy" ? "heavy" as const
+              : combatStyle === "weapon" ? "weapon" as const
+              : combatStyle === "energy" ? "energy" as const
+              : contactFamily === "kick" ? "kick" as const
+              : contactFamily === "punch" ? "punch" as const : "other" as const
+          };
+          if (targetId === "vector") vectorVisual = deriveCombatImpactReactionPose(vectorVisual, reactionInput);
+          else razeVisual = deriveCombatImpactReactionPose(razeVisual, reactionInput);
+        }
+      }
+    }
     for (const cue of activeBeat.vfx) {
       const impactCue = cue === "impact-burst" || cue === "block-sparks" || cue === "slash-trail";
       const groundCue = cue === "shockwave" || cue === "dust";
@@ -629,11 +1011,9 @@ function renderFrameFlat(ctx: CanvasRenderingContext2D, frame: number, totalFram
   }
   ctx.restore();
 
-  if (smearFrames && frame > 0) {
-    const previousVector = evaluateRigPose(keyframes, "vector", Math.max(0, frame - 2), characterProportions?.vector);
-    const previousRaze = evaluateRigPose(keyframes, "raze", Math.max(0, frame - 2), characterProportions?.raze);
-    drawSmearFrame(ctx, previousVector, vector, "vector", characterProportions?.vector);
-    drawSmearFrame(ctx, previousRaze, raze, "raze", characterProportions?.raze);
+  if (smearFrames && frame > 0 && vectorPrevious && razePrevious) {
+    drawSmearFrame(ctx, vectorPrevious, vectorVisual, "vector", characterProportions?.vector);
+    drawSmearFrame(ctx, razePrevious, razeVisual, "raze", characterProportions?.raze);
   }
   if (onionSkin && totalFrames > 1) {
     const ghostFrames = [Math.max(0, frame - 2), Math.min(totalFrames - 1, frame + 2)];
@@ -643,13 +1023,15 @@ function renderFrameFlat(ctx: CanvasRenderingContext2D, frame: number, totalFram
       const ghostRaze = evaluateRigPose(keyframes, "raze", ghostFrame, characterProportions?.raze);
       ctx.save();
       ctx.globalAlpha = ghostFrame < frame ? 0.16 : 0.11;
-      drawCharacter(ctx, ghostVector, "vector", characterProportions?.vector);
-      drawCharacter(ctx, ghostRaze, "raze", characterProportions?.raze);
+      drawCharacter(ctx, ghostVector, "vector", characterProportions?.vector, evaluateCharacterStyle(normalizeCharacterLook(characterLooks?.vector, "vector"), characterStyleKeyframes, "vector", ghostFrame));
+      drawCharacter(ctx, ghostRaze, "raze", characterProportions?.raze, evaluateCharacterStyle(normalizeCharacterLook(characterLooks?.raze, "raze"), characterStyleKeyframes, "raze", ghostFrame));
       ctx.restore();
     }
   }
-  drawCharacter(ctx, vector, "vector", characterProportions?.vector);
-  drawCharacter(ctx, raze, "raze", characterProportions?.raze);
+  drawCharacter(ctx, vectorVisual, "vector", characterProportions?.vector, evaluateCharacterStyle(normalizeCharacterLook(characterLooks?.vector, "vector"), characterStyleKeyframes, "vector", frame));
+  drawCharacter(ctx, razeVisual, "raze", characterProportions?.raze, evaluateCharacterStyle(normalizeCharacterLook(characterLooks?.raze, "raze"), characterStyleKeyframes, "raze", frame));
+  drawVectorDrawingCels(ctx, drawingCels, frame);
+  if (contactFlash) drawImpactFrame(ctx, contactFlash.x, contactFlash.y, contactFlash.power, contactFlash.color, contactFlash.envelope);
   if (showCollisions) drawCollisionOverlay(ctx, detectRigCollisions(vector, raze, characterProportions));
   if (showCombatZones) {
     const selected = beats.find((beat) => beat.id === selectedBeatId);
@@ -694,13 +1076,6 @@ function renderFrameFlat(ctx: CanvasRenderingContext2D, frame: number, totalFram
     }
   }
   if (directManipulation && editorActor) drawRigHandles(ctx, editorActor === "vector" ? vector : raze, editorActor, footLocks, characterProportions?.[editorActor]);
-
-  ctx.save();
-  ctx.font = "700 12px Inter, Arial, sans-serif";
-  ctx.fillStyle = "rgba(15, 23, 42, 0.48)";
-  ctx.fillText("VECTOR", vector.rootX - 25, FLOOR_Y + 36);
-  ctx.fillText("RAZE", raze.rootX - 16, FLOOR_Y + 36);
-  ctx.restore();
 
   // Close the world transform after the full scene has been drawn.
   ctx.restore();
@@ -771,10 +1146,10 @@ function warpPerspective(ctx: CanvasRenderingContext2D, sourceCanvas: HTMLCanvas
   ctx.restore();
 }
 
-function renderFrame(ctx: CanvasRenderingContext2D, frame: number, totalFrames: number, sceneIndex: number, beats: AnimationBeat[], keyframes: RigKeyframe[], showMotionPaths: boolean, editorActor?: CharacterId, directManipulation = false, showCollisions = false, footLocks?: FootLocks, onionSkin = false, showCombatZones = false, selectedBeatId?: string | null, smearFrames = true, characterProportions?: CharacterProportionSet, cameraKeyframes?: CameraKeyframe[], environment?: SceneEnvironment, environmentProps?: EnvironmentProp[]) {
+function renderFrame(ctx: CanvasRenderingContext2D, frame: number, totalFrames: number, sceneIndex: number, beats: AnimationBeat[], keyframes: RigKeyframe[], showMotionPaths: boolean, editorActor?: CharacterId, directManipulation = false, showCollisions = false, footLocks?: FootLocks, onionSkin = false, showCombatZones = false, selectedBeatId?: string | null, smearFrames = true, characterProportions?: CharacterProportionSet, cameraKeyframes?: CameraKeyframe[], environment?: SceneEnvironment, environmentProps?: EnvironmentProp[], drawingCels?: VectorDrawingCel[], characterLooks?: CharacterLookSet, characterStyleKeyframes?: CharacterStyleKeyframe[], environmentJoints?: EnvironmentJoint[]) {
   const camera = evaluateCamera(cameraKeyframes, frame);
   if (Math.abs(camera.yaw) < 0.01 && Math.abs(camera.pitch) < 0.01) {
-    renderFrameFlat(ctx, frame, totalFrames, sceneIndex, beats, keyframes, showMotionPaths, editorActor, directManipulation, showCollisions, footLocks, onionSkin, showCombatZones, selectedBeatId, smearFrames, characterProportions, cameraKeyframes, environment, environmentProps);
+    renderFrameFlat(ctx, frame, totalFrames, sceneIndex, beats, keyframes, showMotionPaths, editorActor, directManipulation, showCollisions, footLocks, onionSkin, showCombatZones, selectedBeatId, smearFrames, characterProportions, cameraKeyframes, environment, environmentProps, drawingCels, characterLooks, characterStyleKeyframes, environmentJoints);
     return;
   }
   const targetCanvas = ctx.canvas as HTMLCanvasElement;
@@ -789,7 +1164,7 @@ function renderFrame(ctx: CanvasRenderingContext2D, frame: number, totalFrames: 
   if (!surfaceContext) throw new Error("Unable to create the perspective camera surface.");
   const currentTransform = ctx.getTransform();
   surfaceContext.setTransform(currentTransform.a, currentTransform.b, currentTransform.c, currentTransform.d, currentTransform.e, currentTransform.f);
-  renderFrameFlat(surfaceContext, frame, totalFrames, sceneIndex, beats, keyframes, showMotionPaths, editorActor, directManipulation, showCollisions, footLocks, onionSkin, showCombatZones, selectedBeatId, smearFrames, characterProportions, cameraKeyframes, environment, environmentProps);
+  renderFrameFlat(surfaceContext, frame, totalFrames, sceneIndex, beats, keyframes, showMotionPaths, editorActor, directManipulation, showCollisions, footLocks, onionSkin, showCombatZones, selectedBeatId, smearFrames, characterProportions, cameraKeyframes, environment, environmentProps, drawingCels, characterLooks, characterStyleKeyframes, environmentJoints);
   const scaleX = targetCanvas.width / CANVAS_WIDTH;
   const scaleY = targetCanvas.height / CANVAS_HEIGHT;
   warpPerspective(ctx, surface, camera, scaleX, scaleY);
@@ -806,11 +1181,15 @@ export function renderAnimationFrameToCanvas(
   characterProportions?: CharacterProportionSet,
   cameraKeyframes?: CameraKeyframe[],
   environment?: SceneEnvironment,
-  environmentProps?: EnvironmentProp[]
+  environmentProps?: EnvironmentProp[],
+  drawingCels?: VectorDrawingCel[],
+  characterLooks?: CharacterLookSet,
+  characterStyleKeyframes?: CharacterStyleKeyframe[],
+  environmentJoints?: EnvironmentJoint[]
 ): void {
   const context = canvas.getContext("2d");
   if (!context) throw new Error("Unable to create a 2D canvas context for export.");
-  renderFrame(context, frame, totalFrames, sceneIndex, beats, keyframes, false, undefined, false, false, undefined, false, false, undefined, true, characterProportions, cameraKeyframes, environment, environmentProps);
+  renderFrame(context, frame, totalFrames, sceneIndex, beats, keyframes, false, undefined, false, false, undefined, false, false, undefined, true, characterProportions, cameraKeyframes, environment, environmentProps, drawingCels, characterLooks, characterStyleKeyframes, environmentJoints);
 }
 
 interface DragState { pointerId: number; actor: CharacterId; handle: RigHandleId }
@@ -819,7 +1198,7 @@ export function AnimationPreview({
   frame, totalFrames, sceneIndex, canvasRef, beats, keyframes, showMotionPaths = false,
   editorActor, directManipulation = false, showCollisions = false, footLocks,
   onionSkin = false, showCombatZones = false, selectedBeatId, smearFrames = true, characterProportions,
-  cameraKeyframes, environment, environmentProps,
+  cameraKeyframes, environment, environmentProps, environmentJoints, drawingCels, characterLooks, characterStyleKeyframes,
   onEditStart, onPoseChange, onEditEnd
 }: AnimationPreviewProps) {
   const internalRef = useRef<HTMLCanvasElement | null>(null);
@@ -830,8 +1209,13 @@ export function AnimationPreview({
     if (!canvas) return;
     const context = canvas.getContext("2d");
     if (!context) return;
-    renderFrame(context, frame, totalFrames, sceneIndex, beats, keyframes, showMotionPaths, editorActor, directManipulation, showCollisions, footLocks, onionSkin, showCombatZones, selectedBeatId, smearFrames, characterProportions, cameraKeyframes, environment, environmentProps);
-  }, [frame, totalFrames, sceneIndex, canvasRef, beats, keyframes, showMotionPaths, editorActor, directManipulation, showCollisions, showCombatZones, selectedBeatId, onionSkin, smearFrames, characterProportions, cameraKeyframes, environment, environmentProps, footLocks]);
+    renderFrame(context, frame, totalFrames, sceneIndex, beats, keyframes, showMotionPaths, editorActor, directManipulation, showCollisions, footLocks, onionSkin, showCombatZones, selectedBeatId, smearFrames, characterProportions, cameraKeyframes, environment, environmentProps, drawingCels, characterLooks, characterStyleKeyframes, environmentJoints);
+    let active = true;
+    void preloadDrawingRasterCels(drawingCels).then(() => {
+      if (active) renderFrame(context, frame, totalFrames, sceneIndex, beats, keyframes, showMotionPaths, editorActor, directManipulation, showCollisions, footLocks, onionSkin, showCombatZones, selectedBeatId, smearFrames, characterProportions, cameraKeyframes, environment, environmentProps, drawingCels, characterLooks, characterStyleKeyframes, environmentJoints);
+    });
+    return () => { active = false; };
+  }, [frame, totalFrames, sceneIndex, canvasRef, beats, keyframes, showMotionPaths, editorActor, directManipulation, showCollisions, showCombatZones, selectedBeatId, onionSkin, smearFrames, characterProportions, cameraKeyframes, environment, environmentProps, drawingCels, characterLooks, characterStyleKeyframes, environmentJoints, footLocks]);
 
   const toCanvasPoint = (event: ReactPointerEvent<HTMLCanvasElement>): Vec2 => {
     const rect = event.currentTarget.getBoundingClientRect();

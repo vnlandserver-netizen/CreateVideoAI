@@ -5,9 +5,18 @@ import { normalizeCameraKeyframes } from "@/lib/camera";
 const FPS = 24;
 const MIN_SCENE_FRAMES = 24;
 const MIN_BEAT_FRAMES = 8;
+const MAX_SCENE_BEATS = 7;
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
 /** The generation API accepts whole-second requests from 8 to 60 seconds. */
+/** Minimum meaningful AI beat count, given the scene's eight-frame minimum beat window. */
+export function minimumReadableBeatCount(durationFrames: number): number {
+  if (!Number.isInteger(durationFrames) || durationFrames < MIN_BEAT_FRAMES) return 0;
+  return durationFrames < 48
+    ? Math.floor(durationFrames / MIN_BEAT_FRAMES)
+    : 4;
+}
+
 export function normalizeGenerationDurationSeconds(value: number, fallback = 20): number {
   const finiteValue = Number.isFinite(value) ? value : fallback;
   const finiteFallback = Number.isFinite(fallback) ? fallback : 20;
@@ -89,7 +98,6 @@ export function normalizeStoryboardDuration(storyboard: Storyboard, requestedDur
     const sceneId = uniqueId(scene.id, `scene-${sceneIndex + 1}`, usedSceneIds);
     const usedBeatIds = new Set<string>();
     const allPreparedBeats = scene.beats
-      .slice(0, 6)
       .map((beat, beatIndex) => normalizeBeat(
         beat,
         oldDuration,
@@ -104,7 +112,7 @@ export function normalizeStoryboardDuration(storyboard: Storyboard, requestedDur
 
     // Never squeeze six choreography phases into tiny intervals. Reduce beat
     // count before retiming so anticipation/contact/follow-through remain visible.
-    const maxReadableBeats = Math.max(2, Math.min(6, Math.floor(newDuration / MIN_BEAT_FRAMES)));
+    const maxReadableBeats = Math.max(2, Math.min(MAX_SCENE_BEATS, Math.floor(newDuration / MIN_BEAT_FRAMES)));
     const preparedBeats = allPreparedBeats.length <= maxReadableBeats
       ? allPreparedBeats
       : Array.from({ length: maxReadableBeats }, (_, index) => {

@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
-import { timingSafeEqual } from "node:crypto";
 import { generateRequestSchema, storyboardSchema } from "@/lib/validators";
 import { normalizeStoryboardDuration } from "@/lib/storyboard-normalizer";
-import { isAccessCodeConfigured, isGroqApiKeyConfigured } from "@/lib/security";
-import { resolveGroqModel, supportsStrictStructuredOutputs } from "@/lib/groq-config";
+import { readBoundedResponseJson } from "@/lib/bounded-response";
+import { authorizeStudioAi } from "@/lib/server-ai";
+import { supportsStrictStructuredOutputs } from "@/lib/groq-config";
 import { buildDirectorSkillBrief } from "@/lib/director-skills";
 
 export const runtime = "nodejs";
@@ -78,7 +78,7 @@ const storyboardJsonSchema = {
                 contactRatio: { type: "number" },
                 vfx: { type: "array", items: { type: "string", enum: ["speed-trail", "afterimage", "impact-burst", "block-sparks", "shockwave", "dust", "energy-aura", "slash-trail"] } },
                 sound: { type: "string", enum: ["none", "whoosh", "punch", "kick", "block", "energy", "explosion", "footstep"] },
-                environmentAction: { type: "string", enum: ["none", "break", "build", "activate", "push", "throw", "bounce", "interact"] },
+                environmentAction: { type: "string", enum: ["none", "break", "fracture", "build", "activate", "push", "throw", "bounce", "interact"] },
                 environmentTargetId: { type: "string" },
                 actorPose: {
                   type: "object", additionalProperties: false,
@@ -129,10 +129,11 @@ CAMERA AND ENVIRONMENT CONTRACT:
 - Every scene must choose one supported environment: training-arena, desktop-world, voxel-world, neon-city, industrial, abstract-space. Respect the user's premise: do NOT force desktop-world or voxel-world into an unrelated fight; use those worlds only when requested or when they clearly serve the story.
 - Supply 2–8 environmentProps with unique IDs and supported types: block, crate, platform, panel, window, portal, button, data-cube, cursor, selection, timeline, brush, eraser. Position/size them inside the 960×540 stage; color must be #RRGGBB. A desktop-world should use generic original interface panels/windows/buttons; a voxel-world should use original grid-aligned blocks, platforms and destructible barriers.
 - Every scene MUST supply 2–8 cameraKeyframes spanning rendered frames 0 through durationFrames-1. Each key has frame, x, y, zoom, roll, shot, angle, move. x/y are the world-space screen center; zoom 1 is neutral; roll is degrees. Use shots extreme-wide/wide/medium/close-up/extreme-close-up, angles eye-level/low-angle/high-angle/overhead/dutch, moves static/pan/track/push-in/pull-out/whip-pan/tilt/shake. The move field on a camera key describes the transition INTO that key from the previous key; the first key is the establishing hold. Use pan/track for motivated x/y reframing, push-in/pull-out for zoom changes, tilt for vertical reframing, roll values for clockwise/counterclockwise rotation, and whip-pan only for a motivated fast transition. Begin with geography-readable coverage, reframe on important movement/contact, and end with a motivated composition. Prefer smooth camera paths; keep both fighters and the contact point in frame. A low/high/overhead angle is a 2D framing cue, not a 3D orbit.
-- Use environment props as gameplay/action elements, not decoration. A beat can specify environmentAction (none/break/build/activate/push/throw/bounce/interact) and environmentTargetId. If action is not none, target ID must exist in that scene's environmentProps. Time the interaction around contactRatio. Supported rendered outcomes: break (debris then removal), throw (prop arcs out and fades), build (prop appears), activate (glow), push (persistent displacement), bounce (spring motion), interact (expanding pulse).
+- Use environment props as gameplay/action elements, not decoration. A beat can specify environmentAction (none/break/fracture/build/activate/push/throw/bounce/interact) and environmentTargetId. If action is not none, target ID must exist in that scene's environmentProps. Time the interaction around contactRatio. Supported rendered outcomes: break (short-lived stylized debris then removal), fracture (persistent simulated shards), throw (prop arcs out and fades), build (prop appears), activate (glow), push (persistent displacement), bounce (spring motion), interact (expanding pulse).
 - For desktop-world, build an original animator-versus-digital-world premise: a character may escape a generic drawing canvas, grab a cursor, drag/resize a panel, use a selection marquee as a barrier, travel through layers/windows, or alter an abstract timeline. The cursor, selection, brush, eraser and timeline must be physical props with clear positions and IDs, not text-only story devices. Use original, unbranded interface design. Treat this as a creator-vs-canvas desktop story only when the user's idea asks for that relationship; do not force it into a conventional combat brief.
 - For voxel-world, choreograph readable block-grid action: break one specific block, use a placed block as cover/platform, trigger a bridge or falling stack, and show gravity/contact consequences. Keep the block scale consistent and props explicitly targetable.
 - Keep all camera and prop IDs stable/unique within each scene. Never claim an interaction with a prop absent from the scene.
+- Treat environments as continuous physical spaces: props have collision/impact consequences; debris and displaced objects must remain coherent across later beats within the same scene. Do not merely place glowing scenery behind the fighters.
 
 Every beat MUST identify one primary actor (vector or raze), a targetActor (the other fighter for attacks, or none for non-interaction), and the target's reaction. Every beat must have one primary actor; never use actor=both in newly generated output. For a simultaneous clash, choose one primary actor and set actionType=clash with the opposing fighter as targetActor. For every successful attack, set actionType=attack or clash, targetActor to the opponent, and reaction to block, dodge, recoil, heavy-recoil, launch, stagger, or counter. If it misses, set reaction=dodge or none and explain the miss in target. A target must visibly respond at the contact moment; never leave the target standing in a neutral pose after a successful hit.
 
@@ -147,7 +148,7 @@ Use these choreography fields precisely:
 
 Each beat must be one visible action with concrete movement, target, effect, reaction, and impact intensity. Use short action windows and fast spacing. Keep fighter positions consistent: VECTOR begins left, RAZE begins right; dash is explicit movement, never unexplained teleportation. Each attack beat should usually occupy 10–22 frames, a short defense or dodge 8–18 frames, and a stance/transition 8–16 frames. Never compress a meaningful attack below 8 frames; prefer 12–18 frames when it requires clear anticipation, drive, contact, follow-through and recovery. Do not create long idle beats. Show attacker preparation briefly, attack, contact, target reaction and recovery. Vary attacks: punches, kicks, parries, slides, aerial movement, weaponless clashes, knockback and environmental interaction. Do not repeat the same attack geometry with renamed text; vary height, side, range, entry angle and tactical purpose. Do not force weapons into every scene. Avoid gore. Keep action readable and filmable by the 2D rig.
 
-Use 24 FPS. Create 3–6 scenes with 2–6 beats per scene. Include deliberate camera grammar and a scene environment/prop plan for every scene. Match shot size with zoom: extreme-wide about 0.72, wide 1.0, medium 1.18, close-up 1.48 and extreme-close-up 1.82; adjust center x/y so hands, feet, props and contact stay in frame. A static move should keep camera coordinates unchanged; use pan/track/push-in/pull-out for smooth reframing and whip-pan only for a motivated fast transition. Use only actor=vector or actor=raze in new generated output. For a simultaneous clash, choose the primary fighter and set the opponent as targetActor; never use actor=both. The sum of all scene durations must equal the requested project duration in frames. Each beat's startFrame and endFrame must be inside its scene duration, startFrame must be less than endFrame, and beats should be ordered without impossible overlaps. Use characters exactly ["vector", "raze"]. Keep anticipation very short, action fast, and playback at real-time speed. Never use slow motion or speed ramps.
+Use 24 FPS. Create 3–5 scenes with 4–7 beats per scene whenever scene length permits; every beat must be a separate motivated action, not filler. For very short scenes, use the maximum number of non-overlapping 8+ frame actions that physically fit. Include deliberate camera grammar and a scene environment/prop plan for every scene. Match shot size with zoom: extreme-wide about 0.72, wide 1.0, medium 1.18, close-up 1.48 and extreme-close-up 1.82; adjust center x/y so hands, feet, props and contact stay in frame. A static move should keep camera coordinates unchanged; use pan/track/push-in/pull-out for smooth reframing and whip-pan only for a motivated fast transition. Use only actor=vector or actor=raze in new generated output. For a simultaneous clash, choose the primary fighter and set the opponent as targetActor; never use actor=both. The sum of all scene durations must equal the requested project duration in frames. Each beat's startFrame and endFrame must be inside its scene duration, startFrame must be less than endFrame, and beats should be ordered without impossible overlaps. Use characters exactly ["vector", "raze"]. Keep anticipation very short, action fast, and playback at real-time speed. Never use slow motion or speed ramps.
 
 Return only data matching the provided JSON Schema.`;
 
@@ -172,12 +173,13 @@ async function readLimitedJson(request: Request): Promise<ReadJsonResult> {
       if (done) break;
       totalBytes += value.byteLength;
       if (totalBytes > MAX_REQUEST_BYTES) {
-        await reader.cancel();
+        await reader.cancel("Request body is too large.").catch(() => undefined);
         return { ok: false, status: 413, error: "Request body is too large." };
       }
       chunks.push(value);
     }
   } catch {
+    await reader.cancel().catch(() => undefined);
     return { ok: false, status: 400, error: "Unable to read the request body." };
   }
 
@@ -195,39 +197,10 @@ async function readLimitedJson(request: Request): Promise<ReadJsonResult> {
   }
 }
 
-function hasValidAccessCode(expected: string, provided: string): boolean {
-  if (provided.length > 512) return false;
-  const expectedBuffer = Buffer.from(expected, "utf8");
-  const providedBuffer = Buffer.from(provided, "utf8");
-  return expectedBuffer.length === providedBuffer.length && timingSafeEqual(expectedBuffer, providedBuffer);
-}
-
 export async function POST(request: Request) {
   const contentType = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
   if (contentType !== "application/json") {
     return NextResponse.json({ error: "Content-Type must be application/json." }, { status: 415, headers: { "Cache-Control": "no-store" } });
-  }
-
-  const isProduction = process.env.NODE_ENV === "production";
-  const expectedAccessCode = process.env.STICKFORGE_ACCESS_CODE;
-
-  // A public production deployment must not expose an unmetered Groq endpoint.
-  if (isProduction && !isAccessCodeConfigured(expectedAccessCode)) {
-    return NextResponse.json(
-      { error: "Server security is not configured. Set STICKFORGE_ACCESS_CODE to a non-placeholder random value of at least 16 characters." },
-      { status: 503, headers: { "Cache-Control": "no-store" } }
-    );
-  }
-  if (isAccessCodeConfigured(expectedAccessCode) && !hasValidAccessCode(expectedAccessCode, request.headers.get("x-studio-access-code") ?? "")) {
-    return NextResponse.json({ error: "Studio access code is missing or incorrect." }, { status: 401, headers: { "Cache-Control": "no-store" } });
-  }
-
-  const apiKey = process.env.GROQ_API_KEY?.trim();
-  if (!isGroqApiKeyConfigured(apiKey)) {
-    return NextResponse.json(
-      { error: "Groq is not configured. Add GROQ_API_KEY to .env.local or Vercel Environment Variables." },
-      { status: 503, headers: { "Cache-Control": "no-store" } }
-    );
   }
 
   const requestBody = await readLimitedJson(request);
@@ -243,10 +216,15 @@ export async function POST(request: Request) {
     );
   }
 
+  const authorization = authorizeStudioAi(request, parsed.data.model);
+  if (!authorization.ok) {
+    return NextResponse.json({ error: authorization.error }, { status: authorization.status, headers: { "Cache-Control": "no-store" } });
+  }
+  const apiKey = authorization.apiKey;
   const { idea, durationSeconds, intensity, model, directorSkills } = parsed.data;
-  const selectedModel = resolveGroqModel(model, process.env.GROQ_MODEL);
+  const selectedModel = authorization.model;
   const strictStructuredOutput = supportsStrictStructuredOutputs(selectedModel);
-  const userPrompt = `Create a production-ready animated short storyboard from this brief:\n\n${idea}\n\nRequested total duration: exactly ${durationSeconds} seconds (${durationSeconds * 24} frames at 24 FPS).\nCombat intensity: ${intensity === "extreme" ? "EXTREME / very fast" : "HIGH / fast"}.\nApply these selected director skill packs:\n${buildDirectorSkillBrief(directorSkills)}\nRequired playback: 24 FPS, real-time only, no slow motion.\nCreate 3–6 scenes whose durationFrames sum exactly to ${durationSeconds * 24}. Give every scene 2–6 beats. Make each scene visually distinct and ensure the final scene has a decisive ending or a clear cliffhanger.`;
+  const userPrompt = `Create a production-ready animated short storyboard from this brief:\n\n${idea}\n\nRequested total duration: exactly ${durationSeconds} seconds (${durationSeconds * 24} frames at 24 FPS).\nCombat intensity: ${intensity === "extreme" ? "EXTREME / very fast" : "HIGH / fast"}.\nApply these selected director skill packs:\n${buildDirectorSkillBrief(directorSkills)}\nRequired playback: 24 FPS, real-time only, no slow motion.\nCreate 3–6 scenes whose durationFrames sum exactly to ${durationSeconds * 24}. Give every scene 4–7 meaningful beats (never pad with idle poses). Make each scene visually distinct and ensure the final scene has a decisive ending or a clear cliffhanger.`;
 
   try {
     const groqResponse = await fetch("https://api.groq.com/openai/v1/chat/completions", {
@@ -276,7 +254,8 @@ export async function POST(request: Request) {
       signal: AbortSignal.timeout(GROQ_TIMEOUT_MS)
     });
 
-    const payload: unknown = await groqResponse.json().catch(() => null);
+    const boundedPayload = await readBoundedResponseJson(groqResponse, 2 * 1024 * 1024);
+    const payload = boundedPayload.ok ? boundedPayload.value : null;
     if (!groqResponse.ok) {
       const providerMessage = typeof payload === "object" && payload !== null
         ? (payload as { error?: { message?: unknown } }).error?.message
@@ -287,6 +266,10 @@ export async function POST(request: Request) {
         { error: groqResponse.status === 429 ? "Groq rate limit reached. Wait briefly and try again." : "Groq could not generate the storyboard. Verify the selected model and API account, then try again." },
         { status, headers: { "Cache-Control": "no-store" } }
       );
+    }
+
+    if (!boundedPayload.ok) {
+      return NextResponse.json({ error: boundedPayload.reason === "too-large" ? "Groq returned an oversized storyboard response." : "Groq returned an unreadable response. Try generating again." }, { status: 502, headers: { "Cache-Control": "no-store" } });
     }
 
     const firstChoice = typeof payload === "object" && payload !== null

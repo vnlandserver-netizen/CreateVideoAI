@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { readBoundedResponseJson } from "@/lib/bounded-response";
 import { authorizeMediaProvider } from "@/lib/media-server";
 
 export const runtime = "nodejs";
@@ -17,7 +18,8 @@ export async function GET(request: Request, context: { params: Promise<{ taskId:
       cache: "no-store",
       signal: AbortSignal.timeout(20_000)
     });
-    const task = await taskResponse.json().catch(() => null) as TaskPayload | null;
+    const boundedPayload = await readBoundedResponseJson(taskResponse, 128 * 1024);
+    const task = boundedPayload.ok ? boundedPayload.value as TaskPayload : null;
     if (!taskResponse.ok || !task) return NextResponse.json({ error: "Unable to retrieve the Runway task." }, { status: taskResponse.status === 404 ? 404 : 502, headers: { "Cache-Control": "no-store" } });
     const status = String(task.status ?? "UNKNOWN").toUpperCase();
     if (new URL(request.url).searchParams.get("download") === "1") {
@@ -33,10 +35,16 @@ export async function GET(request: Request, context: { params: Promise<{ taskId:
         return NextResponse.json({ error: "The video provider returned an untrusted asset host." }, { status: 502, headers: { "Cache-Control": "no-store" } });
       }
       const assetResponse = await fetch(assetUrl, { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(50_000) });
-      if (!assetResponse.ok || !assetResponse.body) return NextResponse.json({ error: "The generated video could not be downloaded from the provider." }, { status: 502, headers: { "Cache-Control": "no-store" } });
+      if (!assetResponse.ok || !assetResponse.body) {
+        await assetResponse.body?.cancel("Generated video response is unavailable.").catch(() => undefined);
+        return NextResponse.json({ error: "The generated video could not be downloaded from the provider." }, { status: 502, headers: { "Cache-Control": "no-store" } });
+      }
       const maxBytes = 180 * 1024 * 1024;
       const declaredBytes = Number(assetResponse.headers.get("content-length") ?? 0);
-      if (declaredBytes > maxBytes) return NextResponse.json({ error: "Generated video exceeds the 180 MiB download limit." }, { status: 413, headers: { "Cache-Control": "no-store" } });
+      if (declaredBytes > maxBytes) {
+        await assetResponse.body.cancel("Generated video exceeds the 180 MiB download limit.").catch(() => undefined);
+        return NextResponse.json({ error: "Generated video exceeds the 180 MiB download limit." }, { status: 413, headers: { "Cache-Control": "no-store" } });
+      }
       const reader = assetResponse.body.getReader();
       let totalBytes = 0;
       const limitedBody = new ReadableStream<Uint8Array>({

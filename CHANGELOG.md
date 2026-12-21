@@ -1,3 +1,120 @@
+## 2.5.0 — Multi-layer Drawing, Constraints and Production Verification Setup
+
+- Added a layered raster paint stack per actor/frame with reorder, visibility and opacity; stored normalized stylus pressure for vector freehand and raster brush input, with a deterministic mouse fallback.
+- Added raster layer cross-fades between keyed cel exposures and retained compatible vector in-between interpolation. Raster cross-fades are explicitly not represented as pixel morphing or optical-flow warping.
+- Added conservative swept translational CCD ahead of the OBB/SAT contact pass, plus distance, spring, revolute/hinge and weld environment constraints. Fixed Studio joint creation and rebinding so distance/spring constraints capture current center spacing and hinge/weld anchors share a world point without moving bodies at creation; expanded validated anchor/rest-length bounds to cover the full legal prop-stage coordinates.
+- Added beat-level fracture that creates four independently simulated debris pieces; corrected fracture-first lifecycle visibility and parent/shard rebuild handling.
+- Raised selected-frame Horn–Schunck optical-flow analysis to a 640×360 working grid.
+- Fixed scene regeneration so user drawing cels, character acting keys and still-valid environment joints survive AI regeneration; dropped joint references are reported.
+- Fixed source typing issues in the renderer's EnvironmentJoint import, async audio-track restoration narrowing and Float32Array backing-buffer handling. Corrected scoped dependency parsing and updated test mocks to match the current raster renderer contract.
+- Added Playwright acceptance tests and GitHub Actions jobs for Chromium and Microsoft Edge.
+- Verification: all 46 `npm test` stages pass; syntax scan covers 70 TypeScript/TSX modules plus one declaration file; import graph covers 120 modules and 158 local imports with zero unresolved paths; isolated strict core TypeScript passes. A Skia Canvas smoke test rendered four frames at 960×540.
+- Full application typecheck/build and Playwright browser E2E remain unverified because `npm install` fails with npm registry DNS `EAI_AGAIN`; no lockfile was fabricated. Live provider calls, decoded browser A/V export and Vercel deployment also remain external acceptance gates.
+
+## 2.4.1 — Drawing, Audio, Physics and Vision QA Completion
+
+- Fixed drawing-layer isolation: each actor composites its own vector ink and raster cel; erasing one actor cannot erase another actor, the guide layer or unrelated raster artwork.
+- Split guide, raster and vector surfaces in the frame editor. Pointer cancellation now rolls back the active operation and releases pointer capture instead of committing partial input.
+- Fixed raster tool initialization and full 960×540 backing-store clearing. Added transparent PNG raster cels, bounded to 1.5 MB per cel, with actor/frame ownership.
+- Added editable vector anchors and cubic Bézier handles. Compatible vector cels use arc-length resampling and deterministic in-between interpolation; incompatible drawings remain held rather than morphing unrelated silhouettes.
+- Fixed held-cel editing: the editor loads the effective vector/raster exposure at the selected frame, and explicit blank cels stop earlier drawings from reappearing on later frames.
+- Embedded music, dialogue and Foley audio in portable `.stickforge` exports. Browser autosaves keep metadata locally and binary assets in IndexedDB. Each embedded base64 track is capped at 16 MiB, aggregate embedded audio at 96 MiB, and the project payload at 112 MiB.
+- Upgraded Vision QA to coarse-to-fine Horn–Schunck optical-flow diagnostics on a bounded 384×216 working grid, synchronized the API constraints and UI copy, and retained the maximum of eight ordered frame samples.
+- Upgraded environment-prop contacts to oriented-box SAT with approximate contact-point linear/angular impulses, mass/inertia weighting, restitution and friction. Added deterministic build/break lifecycle handling so inactive props do not collide invisibly.
+- Preserved project schema v1 compatibility and added regression coverage for actor/layer isolation, pointer cancellation, raster clearing, cel exposures, vector in-betweening, audio portability, rotated-body contacts, angular response and build/break visibility.
+- Verification: all 44 `npm test` script stages pass; syntax scan covers 68 TypeScript/TSX modules plus one declaration file with zero syntax diagnostics; import graph covers 114 source/script modules and 152 local imports with zero unresolved paths; isolated strict core TypeScript audit and Node 22.16.0 runtime guard pass. Full dependency-backed application typecheck/build and real-browser export checks remain unverified in this environment.
+
+## 2.4.0 — Hybrid Animation, Character Design and Cinematic Motion
+- Added editable frame-by-frame vector overlays with freehand, line, arrow, rectangle, ellipse and adjustable cubic Bézier tools; cels persist per actor/frame and render in preview/export.
+- Added per-character accent, face and hand designs plus frame-keyed facial expressions and hand gestures that hold until replaced; included the data in project autosave/export and migrated older files to safe defaults.
+- Added deterministic 2D combat impulse/recovery after verified contact, including directional displacement, gravity, damped landing, angular recovery and bounded squash/stretch.
+- Added beat-aware editable camera coverage planning with up to eight camera keys.
+- Added low-resolution Horn-Schunck optical-flow diagnostics to the rendered-frame Vision QA pipeline.
+- Added tests for optical flow, camera planning, vector geometry/persistence and acting-key timing/hold. Fixed pre-contact deformation so combat response cannot appear before the contact frame.
+- Verification: all 41 `npm test` script commands pass; syntax scan covers 64 TypeScript/TSX modules plus one declaration; import graph covers 107 source/script modules, 143 local imports and zero unresolved paths; isolated strict core TypeScript audit passes; Node 22.16.0 runtime guard passes. Full app typecheck/build remain blocked by unavailable dependencies and npm registry DNS, and browser/provider/deployment checks remain unverified.
+
+## 2.3.1 — Verified Impact Response and Higher-Coverage Visual QA
+
+- Added deterministic render-only hit reaction after the designated attacking hand/foot geometrically contacts the target. The target receives directional body displacement, torso/head counter-rotation, impact compression and optional launch lift based on impact strength, attacker velocity and reaction metadata.
+- Recoil is evaluated from absolute timeline frames, fades back to the authored pose, and does not modify saved rig keys, IK targets, foot locks or combat volumes.
+- Expanded Vision QA from five to eight ordered frames. Scene review retains the endpoints, prioritizes high-impact contact frames and fills remaining slots for temporal coverage; generated-video review samples up to eight decoded frames.
+- Kept the Vision QA request capped at 4 MiB and each image at 450,000 characters while increasing the frame count.
+- Strengthened AI Director animation/combat instructions around the twelve animation principles, solid form, appeal, silhouette readability, acting intent, weight transfer and post-impact recovery.
+- Added tests for recoil direction/attenuation/bounds/settling and Vision QA temporal sampling.
+- Verification: 37 `npm test` script commands pass; source syntax scan covers 58 TypeScript/TSX modules plus one declaration file; import graph covers 97 source/script modules and 128 local imports with zero unresolved paths; isolated strict core TypeScript and Node.js 22.16.0 runtime guard pass. Full dependency-backed app typecheck and production build remain unverified because dependency installation timed out. Browser rendering/export, provider calls and Vercel deployment remain unverified.
+
+## 2.3.0 — Pose-to-Pose, Secondary Dynamics and Environment Motion
+
+- Inserted a generated breakdown pose between drive and contact for melee/clash beats, with support-limb bracing, body compression, head lead and bounded deformation. Contact timing remains unchanged.
+- Added render-only secondary dynamics from frame-to-frame velocity, acceleration and shortest-path angular motion. Head counter-rotation, limb overlap and bounded squash/stretch do not alter authored keyframes, IK or combat volumes.
+- Added a short localized impact flash/shard accent at verified hand/foot contact; the renderer checks the designated limb against target hurtboxes before drawing it.
+- Made smear rendering conditional on actual limb/head displacement and draw tapered directional shapes rather than constant-speed lines.
+- Added deterministic environment prop motion: frictional persistent pushes, ballistic throws with a damped landing bounce, and damped rebounds.
+- Added `test:animation-dynamics` and strengthened default-storyboard, Canvas renderer and environment-motion regression coverage.
+- Corrected the deployment-config test's stale version assertion so it verifies package/UI/export metadata against v2.3.0.
+- Verification: all 35 `npm test` script commands pass; source syntax scan covers 57 TypeScript/TSX modules plus one declaration file; import graph covers 94 source/script modules and 126 local imports with zero unresolved paths; isolated core strict TypeScript and Node.js 22.16.0 runtime guard pass. Full app typecheck and Next.js build were attempted but remain blocked because dependencies are not installed (`next`, `react`, `zod`, `@types/node` missing; `next: not found`). Browser export, live provider and Vercel verification remain unrun.
+
+## 2.2.4 — Per-frame Continuity QA and Animation Logic Audit
+
+- Added frame-by-frame temporal continuity analysis to Scene QA for both characters, including root X/Y travel and shortest-path joint rotation deltas after rig compilation, manual keyframes, IK and foot-lock evaluation.
+- Scene QA now reports the exact frames containing the largest root/joint step and recommends breakdown poses or smoother IK transitions; this is a deterministic structural/continuity guard, not a perceptual image-quality score.
+- Added regression coverage for abrupt manual keyframe jumps and for normal generated locomotion that should remain below conservative continuity limits.
+- Fixed reaction/landing compiler continuity: preserve the recoil root path rather than applying horizontal progression twice, blend landing over the reaction window, and remove duplicate smoothstep easing during foot-lock release.
+- Corrected motion-family routing so explicit combat attacks that also break or push props retain their kick/punch choreography instead of being replaced by a generic environment interaction pose.
+- Expanded starter-film QA to verify all 13 authored fighter-to-fighter attack contacts with the intended striking limb, per-frame motion bounds, guarded opening poses and progressive landing.
+- Regressions verified with 34 test scripts, core strict TypeScript, source syntax scan, import graph and Node 22 runtime guard. Full Next.js build/browser export remain unverified because dependencies cannot be installed in this environment.
+
+## 2.2.3 — Combat Semantics, Rig Continuity and Starter-Scene QA
+
+- Fixed legacy inference precedence so a deliberate `guard and counter-kick` is an attack, while `duck under the counter-kick` remains defensive evasion.
+- Preserved the guard-arm component in composite counter-kick contact poses instead of replacing it with an unguarded kicking arm.
+- Updated composite action regression to validate meaningful kick/guard pose after contact fitting, not an exact pre-fit joint angle.
+- Normalized shortest-path cyclic joint interpolation into the editor/project-storage range so interpolated poses remain editable after save/reload.
+- Expanded the rig editor's cyclic angle range to ±180° while keeping IK solvers on narrower anatomical reach limits (arms ±160°, legs ±150°).
+- Made the bundled starter storyboard carry explicit compiler-baked contact/reaction snapshots; these are deterministic engine poses, not falsely labelled AI-authored poses.
+- Corrected scene QA to respect explicit action metadata and not mistake defensive beat wording or target retreat outcomes for attacker locomotion. All four bundled scenes now score 100/100 in deterministic structural QA; this does not certify rendered visual quality.
+- Updated app/project-export version markers and regression assertions to v2.2.3 while preserving `.stickforge` schema v1 compatibility.
+- Verification: 34 test scripts, source syntax, local import graph and isolated core checks are run for this release. Full Next.js dependency-backed typecheck/build, browser rendering/export and live provider calls remain separate release gates.
+
+## 2.2.2 — Full Logic Audit and Media/Export Corrections
+
+- Fixed a provider-contract failure in Runway generation: Seedance 2.5 limits `promptText` to 1,000 UTF-16 code units, while the former UI allowed 2,000 and then appended scene context. Added `buildRunwayPrompt` to preserve the user's prompt first, fit the scene context within the remaining budget, and avoid splitting UTF-16 surrogate pairs. The textarea and server schema now enforce the matching 1,000-unit limit. See the official [Runway API reference](https://docs.dev.runwayml.com/api/) and [Seedance 2.5 getting-started example](https://docs.dev.runwayml.com/guides/using-the-api/).
+- Fixed rendered-frame Vision QA: Studio now sends the browser-local OpenRouter key using the exact header required by the API route; missing keys produce a clear Settings instruction.
+- Fixed imported Foley timing: clip frames remain scene-local in the editor and are converted to the current film-global frame at export, so scene reordering no longer shifts audio to the wrong time.
+- Preserve session Foley after its owning scene is deleted: orphan clips are shown in an Unassigned section and can be reassigned to the active scene or removed.
+- Make failed audio decoding non-fatal during film export. Unsupported/corrupt imported tracks are skipped and reported; other audio and video continue.
+- Clamp export scheduling to the final valid frame when the browser main thread resumes late, preventing export from stopping with the previous frame still on canvas.
+- Cancel oversized Runway video response bodies immediately when `Content-Length` exceeds the 180 MiB download limit, both in the server proxy and the browser client, instead of returning while an upstream body remains open.
+- Repair the stale generation-contract assertion that expected superseded inline frame arithmetic; now it checks the shared frame-mapping helper and its final-frame regression.
+- Add a focused Runway prompt-contract suite for the 1,000 UTF-16 limit, scene-context budgeting and surrogate-safe truncation.
+- Verification: 34/34 `npm test` script commands pass, including over-limit download-body cancellation; source syntax scan covers 55 TS/TSX modules plus one declaration file; import graph scans 91 source/script modules, 121 local imports and five declared external dependencies with zero unresolved local paths; strict isolated core TypeScript check passes; Node.js 22.16.0 runtime guard passes. Full application typecheck/build remain blocked because dependencies are absent and npm install returned `EAI_AGAIN` for `registry.npmjs.org`. Browser export, live provider calls and Vercel deployment remain unverified.
+
+## 2.2.1 — Full Audit Follow-up and Provider Response Hardening
+
+- Corrected the media panel's stale instruction that provider keys should be set on the server; the current personal workflow stores them in browser Settings and forwards them to same-origin routes.
+- Aligned the Groq connection indicator and save action with the server placeholder-key validator, so a demo/example value cannot be displayed as a connected key.
+- Added bounded upstream JSON parsing for Groq, OpenRouter image/vision and Runway task responses. Provider payloads are rejected before unbounded buffering.
+- Hardened incoming AI/media JSON stream cancellation when a declared or streamed body exceeds its byte limit or the stream fails.
+- Restricted Vision QA to the five frames actually sampled by the UI and requires unique, ascending frame indices so temporal-order claims are valid.
+- Removed an empty `lib/media-server.ts.tmp` file and the generated TypeScript incremental cache from the source package.
+- Added dedicated bounded-response and dependency/import-graph regression suites covering malformed JSON, declared/streamed size limits, early cancellation, unresolved local paths and undeclared external packages.
+- Verification: `npm test` PASS (31/31 scripts); syntax scan PASS (52 TS/TSX modules + 1 declaration); import graph PASS (85 source/script modules, 114 local imports, 5 declared external packages, 0 unresolved); strict isolated core TypeScript PASS; Node.js 22.16.0 runtime PASS; CSS parse PASS (526 rules). Full dependency-backed typecheck/build remain BLOCKED because `npm install` returned npm registry DNS `EAI_AGAIN`; no lockfile was fabricated. Browser export, live provider and Vercel deployment remain unverified.
+
+## 2.2.0 — Personal Studio Redesign and Animation Quality Pass
+
+- Rebuilt the studio UI around a central stage, compact left navigation, focused inspector/settings and a cleaner dark workspace.
+- Removed Supabase Cloud Sync, account flows, cloud API routes/schema and shared access-code authorization from the active personal workflow.
+- Added browser-local Groq key entry, verification, save/remove and optional OpenRouter/Runway/ElevenLabs keys. Keys are kept out of project exports and never fall back from server environment variables.
+- Added explicit localStorage security disclosure in Settings.
+- Rebuilt the default demo storyboard as four 120-frame scenes and 28 varied combat/environment beats.
+- Corrected legacy simultaneous stance/reset classification and changed default guard pose to a bent, raised defensive posture.
+- Strengthened Groq choreography instructions around full-body weight transfer, root motion, balance, follow-through and clear contact/recovery phases.
+- Fixed the frame-zero opening pose being overwritten by the first beat’s anticipation key; the compiler now seeds both fighters with facing-aware guards.
+- Fixed neutral AI target snapshots erasing deterministic recoil/knockback by comparing generated target poses with the neutral rig baseline.
+- Updated full-film export to request 24 FPS and render to a dedicated 1920×1080 recorder canvas using elapsed-time deadlines.
+- Added a default-storyboard regression for 4 scenes, 480 frames, 28 action beats, camera progression, environment props, guard opening, body travel and level changes.
+- Verification: 29 deterministic test scripts, source syntax and strict isolated core check pass. Browser actual FPS, live providers, full dependency-backed typecheck/build and Vercel deployment remain unverified.
+
 # Changelog
 
 ## 2.1.3 — Frame-Accurate Persistence and Scene Clone Isolation

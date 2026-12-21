@@ -103,12 +103,12 @@ function circularDifference(a: number, b: number): number {
 }
 
 /** Solve a two-segment chain using absolute segment angles in the rig's local frame. */
-export function solveTwoBoneAngles(origin: Vec2, target: Vec2, upperLength: number, lowerLength: number, facing: number, rotation: number, preferredUpper: number): [number, number] {
+export function solveTwoBoneAngles(origin: Vec2, target: Vec2, upperLength: number, lowerLength: number, facing: number, rotation: number, preferredUpper: number, preferredLower = 0): [number, number] {
   if (!isFiniteVec2(origin) || !isFiniteVec2(target)
     || !Number.isFinite(upperLength) || upperLength <= 0
     || !Number.isFinite(lowerLength) || lowerLength <= 0
     || !Number.isFinite(facing) || !Number.isFinite(rotation)) {
-    return [clamp(Number.isFinite(preferredUpper) ? preferredUpper : 0, -170, 170), 0];
+    return [clamp(Number.isFinite(preferredUpper) ? preferredUpper : 0, -170, 170), clamp(Number.isFinite(preferredLower) ? preferredLower : 0, -170, 170)];
   }
   const local = rotate(sub(target, origin), -rotation);
   local.x *= facing;
@@ -127,7 +127,10 @@ export function solveTwoBoneAngles(origin: Vec2, target: Vec2, upperLength: numb
     const lowerRad = Math.atan2(remainder.x, remainder.y);
     const upper = upperRad / DEG;
     const lower = lowerRad / DEG;
-    const cost = circularDifference(upper, preferredUpper);
+    // Both joints describe the current bend branch. Looking only at the upper
+    // segment can flip a planted knee/elbow to the alternate solution when the
+    // target crosses the chain's centerline, producing a one-frame 90° snap.
+    const cost = circularDifference(upper, preferredUpper) + circularDifference(lower, preferredLower) * 0.35;
     if (!best || cost < best.cost) best = { upper, lower, cost };
   }
   return [clamp(best?.upper ?? preferredUpper, -170, 170), clamp(best?.lower ?? 0, -170, 170)];
@@ -143,8 +146,8 @@ export function solveArmToTarget(pose: RigPose, actor: CharacterId, side: "left"
   const lengths = [(actor === "vector" ? 39 : 43) * dimensions.armScale, ARM_LOWER * dimensions.armScale] as const;
   const origin = undeformRigPoint(geometry.shoulder, pose);
   const localTarget = undeformRigPoint(target, pose);
-  const [upper, lower] = solveTwoBoneAngles(origin, localTarget, lengths[0], lengths[1], facing, pose.rootRotation + pose.torsoRotation, pose[upperKey]);
-  // Match the rig editor's arm sliders; the generic solver itself allows a wider range.
+  const [upper, lower] = solveTwoBoneAngles(origin, localTarget, lengths[0], lengths[1], facing, pose.rootRotation + pose.torsoRotation, pose[upperKey], pose[lowerKey]);
+  // Keep IK output inside its anatomical reach range; the editor permits a full cyclic ±180° value for authored keyframes.
   return { ...pose, [upperKey]: clamp(upper, -160, 160), [lowerKey]: clamp(lower, -160, 160) };
 }
 
@@ -157,8 +160,8 @@ export function solveLegToTarget(pose: RigPose, actor: CharacterId, side: "left"
   const lowerKey = side === "left" ? "leftShin" : "rightShin";
   const origin = undeformRigPoint(geometry.hip, pose);
   const localTarget = undeformRigPoint(target, pose);
-  const [upper, lower] = solveTwoBoneAngles(origin, localTarget, LEG_UPPER * dimensions.legScale, LEG_LOWER * dimensions.legScale, facing, pose.rootRotation, pose[upperKey]);
-  // Match the rig editor's leg sliders so IK cannot create an uneditable pose.
+  const [upper, lower] = solveTwoBoneAngles(origin, localTarget, LEG_UPPER * dimensions.legScale, LEG_LOWER * dimensions.legScale, facing, pose.rootRotation, pose[upperKey], pose[lowerKey]);
+  // Keep IK output inside the narrower anatomical leg reach range; authored cyclic keys remain editable up to ±180°.
   return { ...pose, [upperKey]: clamp(upper, -150, 150), [lowerKey]: clamp(lower, -150, 150) };
 }
 

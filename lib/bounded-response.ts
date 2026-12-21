@@ -3,9 +3,11 @@ export type BoundedResponseBytes =
   | { ok: false; reason: "too-large" | "unavailable" | "read-error" };
 
 /**
- * Read an upstream response body without ever buffering more than maxBytes.
- * Content-Length is only an early-rejection hint; streamed bytes are always
- * counted because upstream servers may omit or misstate the header.
+ * Read at most maxBytes from an upstream response body and stop as soon as the
+ * actual streamed byte count exceeds the cap. Chunks are concatenated once
+ * after completion, so peak temporary memory is bounded to roughly twice the
+ * configured cap. Content-Length is only an early-rejection hint; streamed
+ * bytes are always counted because upstream servers may omit or misstate it.
  */
 export async function readBoundedResponseBytes(response: Response, maxBytes: number): Promise<BoundedResponseBytes> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
@@ -51,4 +53,21 @@ export async function readBoundedResponseBytes(response: Response, maxBytes: num
     offset += chunk.byteLength;
   }
   return { ok: true, bytes };
+}
+
+
+export type BoundedResponseJson =
+  | { ok: true; value: unknown }
+  | { ok: false; reason: "too-large" | "unavailable" | "read-error" | "invalid-json" };
+
+/** Parse a provider JSON response only after enforcing an upstream byte limit. */
+export async function readBoundedResponseJson(response: Response, maxBytes: number): Promise<BoundedResponseJson> {
+  const bounded = await readBoundedResponseBytes(response, maxBytes);
+  if (!bounded.ok) return bounded;
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bounded.bytes);
+    return { ok: true, value: JSON.parse(text) as unknown };
+  } catch {
+    return { ok: false, reason: "invalid-json" };
+  }
 }

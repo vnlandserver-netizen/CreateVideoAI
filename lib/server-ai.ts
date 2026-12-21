@@ -1,23 +1,22 @@
-import { timingSafeEqual } from "node:crypto";
-import { isAccessCodeConfigured, isGroqApiKeyConfigured } from "@/lib/security";
+import { isGroqApiKeyConfigured } from "@/lib/security";
 import { resolveGroqModel, type GroqModel } from "@/lib/groq-config";
+import { readBoundedResponseJson } from "@/lib/bounded-response";
 
 export type ServerAiSetup = { ok: true; apiKey: string; model: GroqModel } | { ok: false; status: number; error: string };
 
+/**
+ * Personal-use mode: the Groq key may be supplied by the current browser in a
+ * request header. No shared server-side fallback is used, so a public deployment
+ * cannot accidentally expose the owner's provider quota to anonymous visitors.
+ * The key is never accepted in the JSON body or query string.
+ */
 export function authorizeStudioAi(request: Request, requestedModel?: string): ServerAiSetup {
-  const expected = process.env.STICKFORGE_ACCESS_CODE;
-  if (process.env.NODE_ENV === "production" && !isAccessCodeConfigured(expected)) {
-    return { ok: false, status: 503, error: "Server security is not configured. Set STICKFORGE_ACCESS_CODE before using AI endpoints." };
+  const provided = request.headers.get("x-groq-api-key")?.trim();
+  if (provided && provided.length > 512) return { ok: false, status: 400, error: "Groq API key header is too large." };
+  const apiKey = provided;
+  if (!isGroqApiKeyConfigured(apiKey)) {
+    return { ok: false, status: 401, error: "Groq API key is missing. Add it in Settings before using AI tools." };
   }
-  if (isAccessCodeConfigured(expected)) {
-    const provided = request.headers.get("x-studio-access-code") ?? "";
-    if (provided.length > 512) return { ok: false, status: 401, error: "Studio access code is missing or incorrect." };
-    const a = Buffer.from(expected, "utf8");
-    const b = Buffer.from(provided, "utf8");
-    if (a.length !== b.length || !timingSafeEqual(a, b)) return { ok: false, status: 401, error: "Studio access code is missing or incorrect." };
-  }
-  const apiKey = process.env.GROQ_API_KEY?.trim();
-  if (!isGroqApiKeyConfigured(apiKey)) return { ok: false, status: 503, error: "Groq is not configured on the server." };
   return { ok: true, apiKey, model: resolveGroqModel(requestedModel, process.env.GROQ_MODEL) };
 }
 
@@ -25,7 +24,10 @@ export async function readBoundedJson(request: Request, maxBytes: number): Promi
   const contentType = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
   if (contentType !== "application/json") return { ok: false, status: 415, error: "Content-Type must be application/json." };
   const length = Number(request.headers.get("content-length") ?? 0);
-  if (Number.isFinite(length) && length > maxBytes) return { ok: false, status: 413, error: "Request body is too large." };
+  if (Number.isFinite(length) && length > maxBytes) {
+    await request.body?.cancel("Request body is too large.").catch(() => undefined);
+    return { ok: false, status: 413, error: "Request body is too large." };
+  }
   if (!request.body) return { ok: false, status: 400, error: "Request body is empty." };
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -35,10 +37,11 @@ export async function readBoundedJson(request: Request, maxBytes: number): Promi
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > maxBytes) { await reader.cancel(); return { ok: false, status: 413, error: "Request body is too large." }; }
+      if (size > maxBytes) { await reader.cancel("Request body is too large.").catch(() => undefined); return { ok: false, status: 413, error: "Request body is too large." }; }
       chunks.push(value);
     }
   } catch {
+    await reader.cancel().catch(() => undefined);
     return { ok: false, status: 400, error: "Unable to read the request body." };
   }
   const bytes = new Uint8Array(size);
@@ -56,18 +59,18 @@ export async function callGroqJson(apiKey: string, model: GroqModel, system: str
     cache: "no-store",
     signal: AbortSignal.timeout(timeoutMs)
   });
-  const payload: unknown = await response.json().catch(() => null);
+  const boundedPayload = await readBoundedResponseJson(response, 1_500_000);
+  const payload = boundedPayload.ok ? boundedPayload.value : null;
   if (!response.ok) {
     const providerMessage = typeof payload === "object" && payload !== null ? (payload as { error?: { message?: unknown } }).error?.message : undefined;
     console.error("Groq auxiliary call failed:", response.status, typeof providerMessage === "string" ? providerMessage.slice(0, 240) : "Unknown error");
     throw new Error(response.status === 429 ? "Groq rate limit reached. Try again shortly." : "Groq could not complete the AI task. Check the selected model and API account.");
   }
+  if (!boundedPayload.ok) throw new Error(boundedPayload.reason === "too-large" ? "Groq returned an oversized response." : "Groq returned an unreadable response.");
   const firstChoice = typeof payload === "object" && payload !== null
     ? (payload as { choices?: Array<{ finish_reason?: unknown; message?: { content?: unknown } }> }).choices?.[0]
     : undefined;
-  if (firstChoice?.finish_reason === "length") {
-    throw new Error("Groq reached the response token limit. Shorten the scene or reduce the requested detail, then try again.");
-  }
+  if (firstChoice?.finish_reason === "length") throw new Error("Groq reached the response token limit. Shorten the scene or reduce the requested detail, then try again.");
   const content = firstChoice?.message?.content;
   if (typeof content !== "string" || !content.trim()) throw new Error("Groq returned an empty response.");
   try { return JSON.parse(content) as unknown; } catch { throw new Error("Groq returned invalid JSON. Try again."); }

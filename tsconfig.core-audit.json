@@ -19,6 +19,16 @@
   },
   "include": [
     "lib/types.ts",
+    "lib/drawing-cel.ts",
+    "lib/drawing-raster.ts",
+    "lib/audio-project.ts",
+    "lib/audio-asset-storage.ts",
+    "lib/character-design.ts",
+    "lib/vector-drawing.ts",
+    "lib/combat-physics.ts",
+    "lib/animation-dynamics.ts",
+    "lib/motion-analysis.ts",
+    "lib/cinematic-camera.ts",
     "lib/camera.ts",
     "lib/environment-motion.ts",
     "lib/director-skills.ts",
@@ -34,6 +44,7 @@
     "lib/beat-metadata.ts",
     "lib/audio-cues.ts",
     "lib/audio-engine.ts",
+    "lib/audio-track-timing.ts",
     "lib/project-file.ts",
     "lib/scene-tools.ts",
     "lib/animation-toolkit.ts",
@@ -44,6 +55,9 @@
     "lib/scene-quality.ts",
     "workers/gif-encoder.worker.ts",
     "lib/sprite-sheet.ts",
-    "lib/bounded-response.ts"
+    "lib/bounded-response.ts",
+    "lib/starter-pose-snapshots.ts",
+    "lib/vision-sampling.ts",
+    "lib/environment-joints.ts"
   ]
 }

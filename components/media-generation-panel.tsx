@@ -1,17 +1,26 @@
 "use client";
 
+import { buildRunwayPrompt, RUNWAY_PROMPT_MAX_LENGTH } from "@/lib/runway-prompt";
 import { useEffect, useState } from "react";
 import { AudioLines, Clapperboard, Download, Eye, ImagePlus, LoaderCircle, Sparkles, Video } from "lucide-react";
+import { isMediaApiKeyConfigured } from "@/lib/security";
 
 interface VisionReview {
   score: number;
   summary: string;
   issues: Array<{ severity: "critical" | "major" | "minor" | "info"; frame: number; category: string; problem: string; recommendation: string }>;
   strengths: string[];
+  motionMetrics?: Array<{ fromFrame: number; toFrame: number; dx: number; dy: number; magnitude: number; confidence: number; gridPoints: number }>;
+}
+
+interface MediaApiKeys {
+  openRouter: string;
+  runway: string;
+  elevenLabs: string;
 }
 
 interface MediaGenerationPanelProps {
-  accessCode: string;
+  mediaApiKeys: MediaApiKeys;
   sceneContext: string;
   foleyContext: string;
   visionBusy: boolean;
@@ -20,7 +29,6 @@ interface MediaGenerationPanelProps {
   onFoleyGenerated: (name: string, dataUrl: string) => void;
 }
 
-const authHeaders = (accessCode: string) => ({ "Content-Type": "application/json", ...(accessCode.trim() ? { "x-studio-access-code": accessCode.trim() } : {}) });
 const VIDEO_TASK_STORAGE_KEY = "stickforge.media.video-task.v1";
 
 async function prepareImageEditReference(sourceDataUrl: string): Promise<string> {
@@ -61,7 +69,12 @@ async function prepareVideoReferenceImage(sourceDataUrl: string): Promise<string
   throw new Error("Reference image remains too large after compression. Generate a simpler concept frame and try again.");
 }
 
-export function MediaGenerationPanel({ accessCode, sceneContext, foleyContext, visionBusy, visionReview, onAnalyzeRenderedFrames, onFoleyGenerated }: MediaGenerationPanelProps) {
+export function MediaGenerationPanel({ mediaApiKeys, sceneContext, foleyContext, visionBusy, visionReview, onAnalyzeRenderedFrames, onFoleyGenerated }: MediaGenerationPanelProps) {
+  const authHeaders = (provider: "openRouter" | "runway" | "elevenLabs") => {
+    const key = mediaApiKeys[provider].trim();
+    const header = provider === "openRouter" ? "x-openrouter-api-key" : provider === "runway" ? "x-runway-api-key" : "x-elevenlabs-api-key";
+    return { "Content-Type": "application/json", ...(key ? { [header]: key } : {}) };
+  };
   const [imagePrompt, setImagePrompt] = useState("Create an original cinematic concept frame for a high-energy 2D stick-figure action animation: a digital arena fractured by cyan and red-orange energy, clear silhouettes, layered depth, dramatic rim lighting, wide composition, no text, no logos.");
   const [imageDataUrl, setImageDataUrl] = useState("");
   const [imageSize, setImageSize] = useState("1536x1024");
@@ -130,7 +143,7 @@ export function MediaGenerationPanel({ accessCode, sceneContext, foleyContext, v
   const generateImage = async () => {
     setImageBusy(true); setMediaError(""); setMediaNotice("");
     try {
-      const response = await fetch("/api/media/image", { method: "POST", headers: authHeaders(accessCode), body: JSON.stringify({ prompt: `${imagePrompt}\n\nScene continuity brief: ${sceneContext || "Original high-energy stick-figure animation scene."}`, size: imageSize, quality: imageQuality === "high" ? "high" : "medium", background: imageBackground }) });
+      const response = await fetch("/api/media/image", { method: "POST", headers: authHeaders("openRouter"), body: JSON.stringify({ prompt: `${imagePrompt}\n\nScene continuity brief: ${sceneContext || "Original high-energy stick-figure animation scene."}`, size: imageSize, quality: imageQuality === "high" ? "high" : "medium", background: imageBackground }) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "Image generation failed.");
       if (typeof data.imageDataUrl !== "string") throw new Error("Image provider returned no image.");
@@ -146,7 +159,7 @@ export function MediaGenerationPanel({ accessCode, sceneContext, foleyContext, v
     setImageEditBusy(true); setMediaError(""); setMediaNotice("");
     try {
       const editImage = await prepareImageEditReference(imageDataUrl);
-      const response = await fetch("/api/media/image/edit", { method: "POST", headers: authHeaders(accessCode), body: JSON.stringify({ prompt: imageEditPrompt, imageDataUrl: editImage, size: imageSize, quality: imageQuality === "high" ? "high" : "medium", background: imageBackground }) });
+      const response = await fetch("/api/media/image/edit", { method: "POST", headers: authHeaders("openRouter"), body: JSON.stringify({ prompt: imageEditPrompt, imageDataUrl: editImage, size: imageSize, quality: imageQuality === "high" ? "high" : "medium", background: imageBackground }) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "Image editing failed.");
       if (typeof data.imageDataUrl !== "string") throw new Error("Image editing provider returned no image.");
@@ -161,14 +174,14 @@ export function MediaGenerationPanel({ accessCode, sceneContext, foleyContext, v
     if (videoObjectUrl) { URL.revokeObjectURL(videoObjectUrl); setVideoObjectUrl(""); }
     try {
       const videoImage = videoMode === "image" ? await prepareVideoReferenceImage(imageDataUrl) : undefined;
-      const response = await fetch("/api/media/video", { method: "POST", headers: authHeaders(accessCode), body: JSON.stringify({ mode: videoMode, prompt: `${videoPrompt}\n\nScene continuity brief: ${sceneContext || "Original high-energy stick-figure animation scene."}`, ...(videoMode === "image" && videoImage ? { imageDataUrl: videoImage } : {}), duration: videoDuration, ratio: videoRatio, model: "seedance2_5" }) });
+      const response = await fetch("/api/media/video", { method: "POST", headers: authHeaders("runway"), body: JSON.stringify({ mode: videoMode, prompt: buildRunwayPrompt(videoPrompt, sceneContext), ...(videoMode === "image" && videoImage ? { imageDataUrl: videoImage } : {}), duration: videoDuration, ratio: videoRatio, model: "seedance2_5" }) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "Video generation request failed.");
       if (typeof data.taskId !== "string") throw new Error("Video provider returned no task identifier.");
       setVideoTaskId(data.taskId);
       for (let attempt = 0; attempt < 120; attempt += 1) {
         await new Promise((resolve) => window.setTimeout(resolve, 5000));
-        const poll = await fetch(`/api/media/video/${data.taskId}`, { headers: accessCode.trim() ? { "x-studio-access-code": accessCode.trim() } : {}, cache: "no-store" });
+        const poll = await fetch(`/api/media/video/${data.taskId}`, { headers: authHeaders("runway"), cache: "no-store" });
         const statusData = await poll.json();
         if (!poll.ok) throw new Error(statusData.error ?? "Unable to check video task status.");
         const status = String(statusData.status ?? "UNKNOWN").toUpperCase();
@@ -189,7 +202,7 @@ export function MediaGenerationPanel({ accessCode, sceneContext, foleyContext, v
     if (!videoTaskId) return;
     setVideoLoading(true); setVideoError("");
     try {
-      const response = await fetch(`/api/media/video/${videoTaskId}`, { headers: accessCode.trim() ? { "x-studio-access-code": accessCode.trim() } : {}, cache: "no-store" });
+      const response = await fetch(`/api/media/video/${videoTaskId}`, { headers: authHeaders("runway"), cache: "no-store" });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "Unable to check video task status.");
       const status = String(data.status ?? "UNKNOWN").toUpperCase();
@@ -204,14 +217,17 @@ export function MediaGenerationPanel({ accessCode, sceneContext, foleyContext, v
     if (!videoTaskId) return;
     setVideoLoading(true); setVideoError("");
     try {
-      const response = await fetch(`/api/media/video/${videoTaskId}?download=1`, { headers: accessCode.trim() ? { "x-studio-access-code": accessCode.trim() } : {}, cache: "no-store" });
+      const response = await fetch(`/api/media/video/${videoTaskId}?download=1`, { headers: authHeaders("runway"), cache: "no-store" });
       if (!response.ok) {
         const data = await response.json().catch(() => null);
         throw new Error(data?.error ?? "Unable to retrieve the generated video.");
       }
       const maxBytes = 180 * 1024 * 1024;
       const declaredBytes = Number(response.headers.get("content-length") ?? 0);
-      if (declaredBytes > maxBytes) throw new Error("Generated video is larger than the 180 MiB browser preview limit.");
+      if (declaredBytes > maxBytes) {
+        await response.body?.cancel("Generated video is larger than the 180 MiB browser preview limit.").catch(() => undefined);
+        throw new Error("Generated video is larger than the 180 MiB browser preview limit.");
+      }
       const reader = response.body?.getReader();
       if (!reader) throw new Error("The generated video response has no readable body.");
       const chunks: BlobPart[] = [];
@@ -248,7 +264,8 @@ export function MediaGenerationPanel({ accessCode, sceneContext, foleyContext, v
       const canvas = document.createElement("canvas"); canvas.width = 640; canvas.height = 360;
       const context = canvas.getContext("2d");
       if (!context) throw new Error("Unable to create the video review canvas.");
-      const times = [...new Set([0, video.duration * 0.25, video.duration * 0.5, video.duration * 0.75, Math.max(0, video.duration - 0.04)].map((time) => Math.min(Math.max(0, video.duration - 0.04), time)))];
+      const lastSampleTime = Math.max(0, video.duration - Math.min(0.04, video.duration / 10));
+      const times = [...new Set(Array.from({ length: 8 }, (_, index) => lastSampleTime * index / 7).map((time) => Math.min(lastSampleTime, Math.max(0, time))))];
       const frames: Array<{ frame: number; imageDataUrl: string }> = [];
       if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
         await new Promise<void>((resolve, reject) => {
@@ -270,7 +287,7 @@ export function MediaGenerationPanel({ accessCode, sceneContext, foleyContext, v
         context.drawImage(video, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height);
         frames.push({ frame: Math.round(time * 24), imageDataUrl: canvas.toDataURL("image/jpeg", 0.68) });
       }
-      const response = await fetch("/api/media/vision", { method: "POST", headers: authHeaders(accessCode), body: JSON.stringify({ title: "Generated video", frames }), cache: "no-store" });
+      const response = await fetch("/api/media/vision", { method: "POST", headers: authHeaders("openRouter"), body: JSON.stringify({ title: "Generated video", frames }), cache: "no-store" });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "Generated video vision review failed.");
       setVideoVisionReview(data.review as VisionReview);
@@ -282,7 +299,7 @@ export function MediaGenerationPanel({ accessCode, sceneContext, foleyContext, v
   const generateSound = async () => {
     setSoundBusy(true); setMediaError(""); setMediaNotice("");
     try {
-      const response = await fetch("/api/media/sound", { method: "POST", headers: authHeaders(accessCode), body: JSON.stringify({ prompt: `${soundPrompt}\nAction context: ${foleyContext || "Short cinematic action impact."}`, duration: 2.5, influence: 0.7, loop: false }) });
+      const response = await fetch("/api/media/sound", { method: "POST", headers: authHeaders("elevenLabs"), body: JSON.stringify({ prompt: `${soundPrompt}\nAction context: ${foleyContext || "Short cinematic action impact."}`, duration: 2.5, influence: 0.7, loop: false }) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "Foley generation failed.");
       if (typeof data.audioDataUrl !== "string") throw new Error("Audio provider returned no sound data.");
@@ -293,13 +310,19 @@ export function MediaGenerationPanel({ accessCode, sceneContext, foleyContext, v
   };
 
   const videoReady = Boolean(videoTaskId && videoStatus === "Video ready");
+  const effectiveProviders = {
+    imageGeneration: Boolean(providerAvailability?.imageGeneration || isMediaApiKeyConfigured(mediaApiKeys.openRouter)),
+    visualQualityAnalysis: Boolean(providerAvailability?.visualQualityAnalysis || isMediaApiKeyConfigured(mediaApiKeys.openRouter)),
+    videoGeneration: Boolean(providerAvailability?.videoGeneration || isMediaApiKeyConfigured(mediaApiKeys.runway)),
+    foleyGeneration: Boolean(providerAvailability?.foleyGeneration || isMediaApiKeyConfigured(mediaApiKeys.elevenLabs))
+  };
 
   return (
     <section className="media-generation-panel">
       <div className="subsection-heading"><strong><ImagePlus size={14} /> AI VISUAL GENERATION</strong><span>OpenRouter · Gemini Image</span></div>
-      <p className="panel-description">Generate and edit concept art, scene backgrounds, visual references and keyframes using Gemini image models through OpenRouter. The selected Nano Banana 3 endpoint supports native transparent backgrounds. The API key stays on the server.</p>
+      <p className="panel-description">Generate and edit concept art, scene backgrounds, visual references and keyframes using Gemini image models through OpenRouter. The selected Nano Banana 3 endpoint supports native transparent backgrounds. The OpenRouter key is sent from this browser in a request header.</p>
       <div className="provider-status-grid">
-        {([ ["IMAGE / VISION", providerAvailability?.imageGeneration], ["VIDEO", providerAvailability?.videoGeneration], ["FOLEY", providerAvailability?.foleyGeneration] ] as const).map(([name, ready]) => <span key={name}><i className={ready ? "status-dot ready" : "status-dot"} />{name}: {providerAvailability ? ready ? "READY" : "KEY MISSING" : "CHECKING"}</span>)}
+        {([ ["IMAGE / VISION", effectiveProviders.imageGeneration], ["VIDEO", effectiveProviders.videoGeneration], ["FOLEY", effectiveProviders.foleyGeneration] ] as const).map(([name, ready]) => <span key={name}><i className={ready ? "status-dot ready" : "status-dot"} />{name}: {ready ? "READY" : providerAvailability ? "ADD KEY" : "CHECKING"}</span>)}
       </div>
       <textarea className="text-field" rows={4} maxLength={5000} value={imagePrompt} onChange={(event) => setImagePrompt(event.target.value)} aria-label="Image generation prompt" />
       <div className="field-row">
@@ -318,7 +341,8 @@ export function MediaGenerationPanel({ accessCode, sceneContext, foleyContext, v
       </div>
       <label className="field-group"><span className="field-label">ASPECT RATIO</span><select className="select-field" value={videoRatio} onChange={(event) => setVideoRatio(event.target.value)}><option value="1280:720">16:9 Landscape</option><option value="720:1280">9:16 Portrait</option><option value="960:960">1:1 Square</option></select></label>
       {videoMode === "image" ? <div className="media-image-source"><span className={imageDataUrl ? "status-dot ready" : "status-dot"} />{imageDataUrl ? "Generated image attached as the first frame." : "Generate a concept image above to provide the first frame."}</div> : null}
-      <textarea className="text-field" rows={4} maxLength={2000} value={videoPrompt} onChange={(event) => setVideoPrompt(event.target.value)} aria-label="Video generation prompt" />
+      <textarea className="text-field" rows={4} maxLength={RUNWAY_PROMPT_MAX_LENGTH} value={videoPrompt} onChange={(event) => setVideoPrompt(event.target.value)} aria-label="Video generation prompt" />
+      <div className="field-hint">Runway prompt: {videoPrompt.length}/{RUNWAY_PROMPT_MAX_LENGTH} characters. Scene context is shortened automatically to fit the provider limit.</div>
       <button className="rig-action primary" disabled={videoBusy || (videoMode === "image" && !imageDataUrl) || videoPrompt.trim().length < 8} onClick={() => void generateVideo()}>{videoBusy ? <><LoaderCircle size={14} className="spin" /> {videoStatus || "Generating video…"}</> : <><Clapperboard size={14} /> Generate AI video</>}</button>
       {videoTaskId ? <div className="media-image-source"><span className="status-dot ready" /> Task {videoTaskId.slice(0, 8)} · {videoStatus}</div> : null}
       {videoTaskId && !videoReady && !videoBusy ? <button className="rig-action" disabled={videoLoading} onClick={() => void refreshVideoTask()}>{videoLoading ? "Checking task…" : "Check video task status again"}</button> : null}
@@ -333,12 +357,12 @@ export function MediaGenerationPanel({ accessCode, sceneContext, foleyContext, v
 
       <div className="panel-separator" />
       <div className="subsection-heading"><strong><Eye size={14} /> VISION QUALITY CONTROL</strong><span>Rendered-frame review</span></div>
-      <p className="panel-description">Analyze five actual rendered frames from the selected scene. Vision checks composition, pose readability, continuity, camera and render artifacts.</p>
+      <p className="panel-description">Analyze up to eight actual rendered frames from the selected scene. Motion diagnostics use 640×360 pyramidal optical flow to review movement between samples, alongside composition, pose readability, continuity, camera and render artifacts.</p>
       <button className="rig-action" disabled={visionBusy} onClick={onAnalyzeRenderedFrames}>{visionBusy ? <><LoaderCircle size={14} className="spin" /> Analyzing rendered frames…</> : "Analyze rendered frames"}</button>
-      {visionReview ? <div className="vision-report"><div className="vision-score"><strong>{visionReview.score}/100</strong><span>Visual QA score</span></div><p>{visionReview.summary}</p>{visionReview.strengths.length ? <ul>{visionReview.strengths.map((item, index) => <li key={index}>{item}</li>)}</ul> : null}{visionReview.issues.map((issue, index) => <div key={index} className={`vision-issue ${issue.severity}`}><strong>{issue.severity.toUpperCase()} · F{issue.frame} · {issue.category}</strong><span>{issue.problem}</span><small>{issue.recommendation}</small></div>)}</div> : null}
+      {visionReview ? <div className="vision-report"><div className="vision-score"><strong>{visionReview.score}/100</strong><span>Visual QA score</span></div><p>{visionReview.summary}</p>{visionReview.strengths.length ? <ul>{visionReview.strengths.map((item, index) => <li key={index}>{item}</li>)}</ul> : null}{visionReview.motionMetrics?.length ? <div className="motion-diagnostics"><strong>OPTICAL FLOW DIAGNOSTICS</strong>{visionReview.motionMetrics.map((metric) => <span key={`${metric.fromFrame}-${metric.toFrame}`}>F{metric.fromFrame} → F{metric.toFrame} · {metric.magnitude.toFixed(2)} grid px · confidence {(metric.confidence * 100).toFixed(0)}%</span>)}<small>Horn-Schunck optical-flow summary from downscaled frames; use confidence and visible frames together, not as ground-truth motion.</small></div> : null}{visionReview.issues.map((issue, index) => <div key={index} className={`vision-issue ${issue.severity}`}><strong>{issue.severity.toUpperCase()} · F{issue.frame} · {issue.category}</strong><span>{issue.problem}</span><small>{issue.recommendation}</small></div>)}</div> : null}
       {mediaError ? <div className="alert error-alert">{mediaError}</div> : null}
       {mediaNotice ? <div className="alert success-alert">{mediaNotice}</div> : null}
-      <p className="panel-description">Image, video and Foley generation use separately billed external provider APIs. Only set provider keys on the server; never use NEXT_PUBLIC_ variables for secrets.</p>
+      <p className="panel-description">Image, video and Foley generation use separately billed external provider APIs. Enter each provider key in Settings. Keys remain in this browser's localStorage and are forwarded to the matching same-origin API route; do not use a shared browser profile.</p>
     </section>
   );
 }

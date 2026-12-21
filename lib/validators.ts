@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { DIRECTOR_SKILLS } from "@/lib/director-skills";
 import { cameraTimelineSpansScene } from "@/lib/camera";
+import { minimumReadableBeatCount } from "@/lib/storyboard-normalizer";
 
 export const generateRequestSchema = z.object({
   idea: z.string().trim().min(12, "Describe the animation idea in at least 12 characters.").max(2400),
@@ -46,7 +47,7 @@ const environmentPropSchema = z.object({
   width: z.number().min(16).max(360), height: z.number().min(12).max(260),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/), label: z.string().max(32)
 }).strict();
-const environmentActionSchema = z.enum(["none", "break", "build", "activate", "push", "throw", "bounce", "interact"]);
+const environmentActionSchema = z.enum(["none", "break", "fracture", "build", "activate", "push", "throw", "bounce", "interact"]);
 
 export const storyboardSchema = z.object({
   title: z.string().trim().min(1).max(100),
@@ -59,7 +60,7 @@ export const storyboardSchema = z.object({
     durationFrames: z.number().int().min(24).max(1440),
     summary: z.string().trim().min(1).max(300),
     environment: z.enum(["training-arena", "desktop-world", "voxel-world", "neon-city", "industrial", "abstract-space"]),
-    environmentProps: z.array(environmentPropSchema).max(8),
+    environmentProps: z.array(environmentPropSchema).min(2).max(8),
     cameraKeyframes: z.array(cameraKeyframeSchema).min(2).max(8),
     beats: z.array(z.object({
       id: z.string().trim().min(1).max(96),
@@ -98,8 +99,12 @@ export const storyboardSchema = z.object({
       if (beat.environmentAction !== "none" && beat.environmentTargetId === "none") {
         context.addIssue({ code: "custom", path: ["environmentTargetId"], message: "An environment action must identify a prop target." });
       }
-    })).min(2).max(6)
+    })).min(2).max(7)
   }).superRefine((scene, context) => {
+    const minimumBeats = minimumReadableBeatCount(scene.durationFrames);
+    if (scene.beats.length < minimumBeats) {
+      context.addIssue({ code: "custom", path: ["beats"], message: `Scene must contain at least ${minimumBeats} readable beats for its duration.` });
+    }
     const propIds = scene.environmentProps.map((prop) => prop.id);
     if (new Set(propIds).size !== propIds.length) {
       context.addIssue({ code: "custom", path: ["environmentProps"], message: "Environment prop IDs must be unique within a scene." });

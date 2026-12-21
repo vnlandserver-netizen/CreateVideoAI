@@ -8,7 +8,7 @@ import {
   CircleHelp,
   Clapperboard,
   Clock3,
-  Cloud,
+  HardDrive,
   Download,
   FileDown,
   FileUp,
@@ -33,6 +33,7 @@ import {
   RefreshCw,
   Redo2,
   ShieldCheck,
+  Settings2,
   Sparkles,
   Undo2,
   Square,
@@ -45,32 +46,49 @@ import type { ChangeEvent, SetStateAction } from "react";
 import { AnimationPreview, renderAnimationFrameToCanvas } from "@/components/animation-preview";
 import { RigEditor } from "@/components/rig-editor";
 import { AudioTimeline } from "@/components/audio-timeline";
-import { CloudSyncPanel } from "@/components/cloud-sync-panel";
 import { SpriteSheetEditor } from "@/components/sprite-sheet-editor";
+import { FrameDrawingEditor } from "@/components/frame-drawing-editor";
 import { MediaGenerationPanel } from "@/components/media-generation-panel";
 import { DEFAULT_STORYBOARD } from "@/lib/default-storyboard";
-import type { AnimationBeat, AnimationScene, SceneEnvironment, CharacterId, CharacterProportionSet, FootLocks, RigKeyframe, RigPose, Storyboard } from "@/lib/types";
+import type { AnimationBeat, AnimationScene, SceneEnvironment, CharacterId, CharacterProportionSet, CharacterLookSet, CharacterStyleKeyframe, EnvironmentJointType, RasterDrawingLayer, VectorStroke, FootLocks, RigKeyframe, RigPose, Storyboard } from "@/lib/types";
 import { compileBeatsToKeyframes, ensureRigKeyframes, evaluateRigFootLocks, evaluateRigPose, makeRigKeyframe, updatePoseValue } from "@/lib/rig-engine";
 import { DEFAULT_CHARACTER_PROPORTIONS, getRigGeometry, normalizeCharacterProportions } from "@/lib/rig-geometry";
+import { DEFAULT_CHARACTER_LOOKS, evaluateCharacterStyle, normalizeCharacterLook } from "@/lib/character-design";
 import { cloneRigKeyframes, findSelectedRigKeyframe, pasteRigKeyframes, retimeRigKeyframes } from "@/lib/keyframe-tools";
-import { MAX_PROJECT_JSON_BYTES, parseSavedProject, type SavedProject } from "@/lib/project-storage";
+import { MAX_PROJECT_JSON_BYTES, parseSavedProject, type SavedAudioAsset, type SavedProject } from "@/lib/project-storage";
+import { audioTracksMetadata, audioTracksForPortableProject, base64ToArrayBuffer } from "@/lib/audio-project";
+import { deleteAudioAsset, loadAudioAsset, saveAudioAsset } from "@/lib/audio-asset-storage";
+import { preloadDrawingRasterCels } from "@/lib/drawing-raster";
+import { resolveDrawingStrokesAtFrame, resolveRasterDrawingDataAtFrame, resolveRasterLayersAtFrame } from "@/lib/drawing-cel";
 import { MAX_PROJECT_FILE_BYTES, parseProjectFile, projectFilename, serializeProjectFile } from "@/lib/project-file";
 import { deleteSceneAt, duplicateSceneAt, moveSceneTo } from "@/lib/scene-tools";
+import { mergeRegeneratedSceneData } from "@/lib/scene-regeneration";
+import { createEnvironmentJoint, reconfigureEnvironmentJoint } from "@/lib/environment-joints";
 import { findAvailableBeatSlot, updateBeatTiming } from "@/lib/beat-timeline";
 import { buildAudioCueEvents } from "@/lib/audio-cues";
+import { clampSceneLocalAudioFrame, getSceneFrameOffset, getUnassignedAudioTrackIds } from "@/lib/audio-track-timing";
+import { getDueExportFrame } from "@/lib/video-export-timing";
 import { createBezierMotionCurve, createPosePreset, createWalkCycleKeyframes, type PosePresetId } from "@/lib/animation-toolkit";
 import { COMBO_LIBRARY, insertCombo } from "@/lib/combo-library";
 import { buildGifFrameSchedule, quantizeRgb332 } from "@/lib/gif-encoder";
 import { encodeAnimatedGifInWorker } from "@/lib/gif-worker-client";
 import { normalizeBeatMetadata } from "@/lib/beat-metadata";
+import { selectVisionSampleFrames } from "@/lib/vision-sampling";
 import { normalizeGenerationDurationSeconds } from "@/lib/storyboard-normalizer";
+import { isGroqApiKeyConfigured, isMediaApiKeyConfigured } from "@/lib/security";
 import { createCombatAudioBus, scheduleCombatAudio, type CombatAudioBus } from "@/lib/audio-engine";
 import { analyzeSceneQuality, type SceneQualityReport } from "@/lib/scene-quality";
 import { DIRECTOR_SKILLS, DEFAULT_DIRECTOR_SKILLS, toggleDirectorSkill, type DirectorSkillId } from "@/lib/director-skills";
 import { CAMERA_ANGLES, CAMERA_MOVES, CAMERA_SHOTS, SHOT_ZOOM, evaluateCamera, type CameraKeyframe } from "@/lib/camera";
+import { createAutoCinematicCameraPlan } from "@/lib/cinematic-camera";
+import { estimateOpticalFlowMotion, type FrameMotionMetric } from "@/lib/motion-analysis";
 import type { PointerEvent as ReactPointerEvent } from "react";
 
 const STORAGE_KEY = "stickforge-project-v4";
+const GROQ_KEY_STORAGE = "stickforge-groq-api-key-v1";
+const MEDIA_KEYS_STORAGE = "stickforge-media-api-keys-v1";
+type MediaApiKeys = { openRouter: string; runway: string; elevenLabs: string };
+const EMPTY_MEDIA_API_KEYS: MediaApiKeys = { openRouter: "", runway: "", elevenLabs: "" };
 const LEGACY_STORAGE_KEY = "stickforge-project-v3";
 const OLDER_STORAGE_KEY = "stickforge-project-v2";
 const OLDEST_STORAGE_KEY = "stickforge-project-v1";
@@ -93,6 +111,7 @@ function shortAction(action: string) {
 
 type ReviewResult = {
   score: number;
+  motionMetrics?: FrameMotionMetric[];
   summary: string;
   passesCompleted?: number;
   totalPasses?: number;
@@ -121,7 +140,18 @@ function sampleAiReviewKeyframes(keyframes: RigKeyframe[], maxPerActor = 24) {
   }).map(({ frame, actor, label, pose }) => ({ frame, actor, label, pose }));
 }
 
-type ImportedAudioAsset = { id?: string; name: string; data: ArrayBuffer; volume: number; startFrame: number };
+type ImportedAudioAsset = SavedAudioAsset & { data: ArrayBuffer };
+
+async function restoreAudioAsset(asset: SavedAudioAsset): Promise<ImportedAudioAsset | null> {
+  let data: ArrayBuffer | null = null;
+  if (asset.dataBase64) data = base64ToArrayBuffer(asset.dataBase64);
+  else data = await loadAudioAsset(asset.id);
+  if (!data?.byteLength) return null;
+  if (asset.dataBase64) {
+    try { await saveAudioAsset(asset.id, data); } catch { /* The portable file remains usable in this session. */ }
+  }
+  return { id: asset.id, name: asset.name, data, volume: asset.volume, startFrame: asset.startFrame, ...(asset.sceneId ? { sceneId: asset.sceneId } : {}) };
+}
 
 export function Studio() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -201,11 +231,20 @@ export function Studio() {
   const [exportProgress, setExportProgress] = useState(0);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [groqConfigured, setGroqConfigured] = useState(false);
-  const [accessCodeRequired, setAccessCodeRequired] = useState(false);
-  const [securityConfigured, setSecurityConfigured] = useState(true);
-  const [accessCode, setAccessCode] = useState("");
-  const [activePanel, setActivePanel] = useState<"director" | "characters" | "assets" | "rig" | "combat" | "audio" | "cloud">("director");
+  const [groqApiKey, setGroqApiKey] = useState("");
+  const [groqApiKeyDraft, setGroqApiKeyDraft] = useState("");
+  const [apiKeyVisible, setApiKeyVisible] = useState(false);
+  const [apiKeyBusy, setApiKeyBusy] = useState(false);
+  const [apiKeyStatus, setApiKeyStatus] = useState("");
+  const [mediaApiKeys, setMediaApiKeys] = useState<MediaApiKeys>(EMPTY_MEDIA_API_KEYS);
+  const [mediaApiKeyDrafts, setMediaApiKeyDrafts] = useState<MediaApiKeys>(EMPTY_MEDIA_API_KEYS);
+  const [mediaKeyStatus, setMediaKeyStatus] = useState("");
+  const [activePanel, setActivePanel] = useState<"director" | "characters" | "assets" | "rig" | "combat" | "audio" | "settings">("director");
+  const groqConfigured = isGroqApiKeyConfigured(groqApiKey);
+  const groqRequestHeaders = () => ({
+    "Content-Type": "application/json",
+    ...(groqApiKey.trim() ? { "x-groq-api-key": groqApiKey.trim() } : {})
+  });
   const [rigActor, setRigActor] = useState<CharacterId>("vector");
   const [selectedRigKeyframeId, setSelectedRigKeyframeId] = useState<string | null>(null);
   const [selectedRigKeyframeIds, setSelectedRigKeyframeIds] = useState<string[]>([]);
@@ -230,8 +269,9 @@ export function Studio() {
   const [dialogueTrack, setDialogueTrack] = useState<ImportedAudioAsset | null>(null);
   const [foleyTracks, setFoleyTracks] = useState<ImportedAudioAsset[]>([]);
   const [visionBusy, setVisionBusy] = useState(false);
-  const [visionReview, setVisionReview] = useState<{ score: number; summary: string; issues: Array<{ severity: "critical" | "major" | "minor" | "info"; frame: number; category: string; problem: string; recommendation: string }>; strengths: string[] } | null>(null);
+  const [visionReview, setVisionReview] = useState<{ score: number; summary: string; issues: Array<{ severity: "critical" | "major" | "minor" | "info"; frame: number; category: string; problem: string; recommendation: string }>; strengths: string[]; motionMetrics?: FrameMotionMetric[] } | null>(null);
   const [characterProportions, setCharacterProportions] = useState<CharacterProportionSet>(() => ({ vector: { ...DEFAULT_CHARACTER_PROPORTIONS.vector }, raze: { ...DEFAULT_CHARACTER_PROPORTIONS.raze } }));
+  const [characterLooks, setCharacterLooks] = useState<CharacterLookSet>(() => ({ vector: { ...DEFAULT_CHARACTER_LOOKS.vector }, raze: { ...DEFAULT_CHARACTER_LOOKS.raze } }));
   const [smearFrames, setSmearFrames] = useState(true);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [regenerateBusy, setRegenerateBusy] = useState(false);
@@ -274,6 +314,8 @@ export function Studio() {
     [activeRigKeyframes, rigActor, selectedRigKeyframeId]
   );
   const activeFootLocks = useMemo(() => evaluateRigFootLocks(activeRigKeyframes, rigActor, currentFrame), [activeRigKeyframes, rigActor, currentFrame]);
+  const activeCharacterStyle = evaluateCharacterStyle(characterLooks[rigActor], activeScene?.characterStyleKeyframes, rigActor, currentFrame);
+  const hasCharacterStyleKeyAtFrame = Boolean(activeScene?.characterStyleKeyframes?.some((key) => key.actor === rigActor && key.frame === currentFrame));
   const selectedBeat = useMemo(() => {
     const beat = activeScene?.beats.find((item) => item.id === selectedBeatId) ?? activeScene?.beats[0] ?? null;
     return beat ? normalizeBeatMetadata(beat) : null;
@@ -324,6 +366,22 @@ export function Studio() {
         setModel(saved.model);
         setSpeed(saved.speed);
         setCharacterProportions(saved.characterProportions);
+        setCharacterLooks(saved.characterLooks);
+        const savedAudioTracks = saved.audioTracks;
+        if (savedAudioTracks) {
+          void Promise.all([
+            savedAudioTracks.music ? restoreAudioAsset(savedAudioTracks.music) : Promise.resolve(null),
+            savedAudioTracks.dialogue ? restoreAudioAsset(savedAudioTracks.dialogue) : Promise.resolve(null),
+            Promise.all(savedAudioTracks.foley.map(restoreAudioAsset))
+          ]).then(([music, dialogue, foley]) => {
+            setMusicTrack(music);
+            setDialogueTrack(dialogue);
+            setFoleyTracks(foley.filter((track): track is ImportedAudioAsset => Boolean(track)));
+            if (savedAudioTracks.foley.length !== foley.filter(Boolean).length || (savedAudioTracks.music && !music) || (savedAudioTracks.dialogue && !dialogue)) {
+              setNotice("Một số audio asset không còn trong IndexedDB. Hãy import lại file âm thanh hoặc mở bản .stickforge có nhúng audio.");
+            }
+          }).catch(() => setNotice("Không thể khôi phục audio từ IndexedDB. Bản project hình ảnh vẫn được giữ nguyên."));
+        }
         if (storageKey !== STORAGE_KEY) setNotice("Đã khôi phục project cũ và sẽ lưu theo định dạng mới.");
         break;
       }
@@ -339,24 +397,100 @@ export function Studio() {
         if (!response.ok) throw new Error("Health check failed.");
         return response.json();
       })
-      .then((data: { groqConfigured?: boolean; accessCodeRequired?: boolean; securityConfigured?: boolean; model?: string }) => {
-        setGroqConfigured(Boolean(data.groqConfigured));
-        setAccessCodeRequired(Boolean(data.accessCodeRequired));
-        setSecurityConfigured(data.securityConfigured !== false);
+      .then((data: { model?: string }) => {
         if (!restoredProjectRef.current && typeof data.model === "string" && MODELS.some((item) => item.value === data.model)) {
           setModel(data.model);
         }
       })
-      .catch(() => {
-        setGroqConfigured(false);
-        setSecurityConfigured(false);
-      });
+      .catch(() => undefined);
   }, [refreshHistoryCounts]);
+
+  useEffect(() => {
+    try {
+      const savedKey = window.localStorage.getItem(GROQ_KEY_STORAGE) ?? "";
+      setGroqApiKey(savedKey);
+      setGroqApiKeyDraft(savedKey);
+      const rawMediaKeys = window.localStorage.getItem(MEDIA_KEYS_STORAGE);
+      if (rawMediaKeys) {
+        const parsed = JSON.parse(rawMediaKeys) as Partial<MediaApiKeys>;
+        const safeKeys: MediaApiKeys = {
+          openRouter: typeof parsed.openRouter === "string" && isMediaApiKeyConfigured(parsed.openRouter) ? parsed.openRouter : "",
+          runway: typeof parsed.runway === "string" && isMediaApiKeyConfigured(parsed.runway) ? parsed.runway : "",
+          elevenLabs: typeof parsed.elevenLabs === "string" && isMediaApiKeyConfigured(parsed.elevenLabs) ? parsed.elevenLabs : ""
+        };
+        setMediaApiKeys(safeKeys);
+        setMediaApiKeyDrafts(safeKeys);
+      }
+    } catch {
+      setApiKeyStatus("Trình duyệt không cho phép đọc key đã lưu. Hãy kiểm tra quyền lưu dữ liệu của website này.");
+    }
+  }, []);
+
+  const saveGroqApiKey = () => {
+    const nextKey = groqApiKeyDraft.trim();
+    if (nextKey.length > 512) {
+      setApiKeyStatus("API key quá dài.");
+      return;
+    }
+    if (nextKey && !isGroqApiKeyConfigured(nextKey)) {
+      setApiKeyStatus("API key trống hoặc là giá trị mẫu. Hãy nhập key Groq thật hoặc để trống để xóa.");
+      return;
+    }
+    try {
+      if (nextKey) window.localStorage.setItem(GROQ_KEY_STORAGE, nextKey);
+      else window.localStorage.removeItem(GROQ_KEY_STORAGE);
+      setGroqApiKey(nextKey);
+      setApiKeyStatus(nextKey ? "API key đã được lưu trên trình duyệt này." : "Đã xóa API key đã lưu.");
+      setNotice(nextKey ? "Groq API key saved on this browser." : "Groq API key removed.");
+    } catch {
+      setApiKeyStatus("Không thể lưu API key trong localStorage của trình duyệt.");
+    }
+  };
+
+
+  const saveMediaApiKeys = () => {
+    const nextKeys: MediaApiKeys = {
+      openRouter: mediaApiKeyDrafts.openRouter.trim(),
+      runway: mediaApiKeyDrafts.runway.trim(),
+      elevenLabs: mediaApiKeyDrafts.elevenLabs.trim()
+    };
+    if (Object.values(nextKeys).some((key) => key.length > 1024)) {
+      setMediaKeyStatus("Một trong các API key vượt giới hạn 1024 ký tự.");
+      return;
+    }
+    if (Object.values(nextKeys).some((key) => key && !isMediaApiKeyConfigured(key))) {
+      setMediaKeyStatus("Một trong các API key đang là giá trị mẫu hoặc không hợp lệ. Hãy nhập key thật hoặc để trống để xóa.");
+      return;
+    }
+    try {
+      if (Object.values(nextKeys).some(Boolean)) window.localStorage.setItem(MEDIA_KEYS_STORAGE, JSON.stringify(nextKeys));
+      else window.localStorage.removeItem(MEDIA_KEYS_STORAGE);
+      setMediaApiKeys(nextKeys);
+      setMediaKeyStatus("Media provider keys đã được lưu trên trình duyệt này.");
+    } catch {
+      setMediaKeyStatus("Không thể lưu media API keys trong localStorage.");
+    }
+  };
+
+  const verifyGroqApiKey = async () => {
+    const key = groqApiKeyDraft.trim();
+    if (!key) { setApiKeyStatus("Nhập API key trước khi kiểm tra."); return; }
+    setApiKeyBusy(true);
+    setApiKeyStatus("Đang xác minh với Groq…");
+    try {
+      const response = await fetch("/api/health", { method: "POST", headers: { "x-groq-api-key": key }, cache: "no-store" });
+      const data = await response.json();
+      if (!response.ok || data.valid !== true) throw new Error(data.error ?? "Groq API key không hợp lệ.");
+      setApiKeyStatus("Kết nối Groq thành công. Hãy lưu key để sử dụng.");
+    } catch (caught) {
+      setApiKeyStatus(caught instanceof Error ? caught.message : "Không thể xác minh API key.");
+    } finally { setApiKeyBusy(false); }
+  };
 
   useEffect(() => {
     if (!hydrated || storageWriteBlocked) return;
     try {
-      const serialized = JSON.stringify({ storyboard, projectName, idea, durationSeconds, intensity, model, speed, characterProportions });
+      const serialized = JSON.stringify({ storyboard, projectName, idea, durationSeconds, intensity, model, speed, characterProportions, characterLooks, audioTracks: audioTracksMetadata(musicTrack, dialogueTrack, foleyTracks) });
       // Keep the autosaved file within the same parser limit used during hydration.
       // Never replace a valid previous save with a project that cannot be restored.
       if (new TextEncoder().encode(serialized).byteLength > MAX_PROJECT_JSON_BYTES) {
@@ -370,7 +504,7 @@ export function Studio() {
       setSavedAt("Storage unavailable");
       setNotice("Không thể autosave vào localStorage. Bản lưu trước đó chưa bị thay thế.");
     }
-  }, [hydrated, storageWriteBlocked, storyboard, projectName, idea, durationSeconds, intensity, model, speed, characterProportions]);
+  }, [hydrated, storageWriteBlocked, storyboard, projectName, idea, durationSeconds, intensity, model, speed, characterProportions, characterLooks, musicTrack, dialogueTrack, foleyTracks]);
 
   useEffect(() => {
     playbackFrameRef.current = currentFrame;
@@ -497,6 +631,14 @@ export function Studio() {
     }));
   }, [activeSceneIndex, setStoryboardTracked]);
 
+  const applyAutoCinematicCamera = () => {
+    if (!activeScene) return;
+    const plan = createAutoCinematicCameraPlan({ ...activeScene, rigKeyframes: activeRigKeyframes });
+    setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => index === activeSceneIndex ? { ...scene, cameraKeyframes: plan } : scene) }));
+    setNotice(`Created ${plan.length} editable cinematic camera keys. Review shot size, framing and timing before export.`);
+    setError("");
+  };
+
   const updateCameraAtPlayhead = (patch: Partial<CameraKeyframe>) => {
     if (!activeScene) return;
     const currentKeys = activeScene.cameraKeyframes ?? [];
@@ -526,16 +668,9 @@ export function Studio() {
   const generateStoryboard = async () => {
     setError("");
     setNotice("");
-    if (!securityConfigured) {
-      setError("Deployment chưa được bảo vệ. Hãy cấu hình STICKFORGE_ACCESS_CODE có ít nhất 16 ký tự trong Environment Variables.");
-      return;
-    }
     if (!groqConfigured) {
-      setError("Groq chưa được cấu hình. Thêm GROQ_API_KEY trong .env.local hoặc Vercel Environment Variables.");
-      return;
-    }
-    if (accessCodeRequired && !accessCode.trim()) {
-      setError("Nhập Studio Access Code đã cấu hình trong môi trường server.");
+      setError("Chưa có Groq API key. Mở Settings → API key để nhập key cá nhân.");
+      setActivePanel("settings");
       return;
     }
     const generationDurationSeconds = normalizeGenerationDurationSeconds(durationSeconds);
@@ -545,10 +680,7 @@ export function Studio() {
     try {
       const response = await fetch("/api/generate", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(accessCodeRequired ? { "x-studio-access-code": accessCode } : {})
-        },
+        headers: groqRequestHeaders(),
         body: JSON.stringify({ idea, durationSeconds: generationDurationSeconds, intensity, model, directorSkills })
       });
       const data = await response.json();
@@ -587,6 +719,108 @@ export function Studio() {
   const resetCharacterProportions = (actor: CharacterId) => {
     setCharacterProportions((current) => ({ ...current, [actor]: { ...DEFAULT_CHARACTER_PROPORTIONS[actor] } }));
     setNotice(`${actor.toUpperCase()} proportions restored to its design defaults.`);
+  };
+
+  const updateCharacterLook = (actor: CharacterId, patch: Partial<CharacterLookSet[CharacterId]>) => {
+    setCharacterLooks((current) => ({ ...current, [actor]: normalizeCharacterLook({ ...current[actor], ...patch }, actor) }));
+  };
+
+  const updateFrameDrawing = (actor: CharacterId, strokes: VectorStroke[]) => {
+    if (!activeScene || strokes.length > 64) return;
+    setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => {
+      if (index !== activeSceneIndex) return scene;
+      const cels = [...(scene.drawingCels ?? [])];
+      const celIndex = cels.findIndex((cel) => cel.frame === currentFrame && cel.actor === actor);
+      const existing = celIndex >= 0 ? cels[celIndex] : null;
+      // Preserve an explicit empty vector exposure so clearing this frame also
+      // blanks a drawing held from an earlier keyed cel.
+      const cel = {
+        id: existing?.id ?? createEditorId("cel"),
+        frame: currentFrame,
+        actor,
+        strokes,
+        ...(existing?.rasterDataUrl ? { rasterDataUrl: existing.rasterDataUrl } : {}),
+        ...(existing?.rasterLayers !== undefined ? { rasterLayers: existing.rasterLayers } : {}),
+        ...(existing?.rasterCleared ? { rasterCleared: true } : {})
+      };
+      if (celIndex >= 0) cels[celIndex] = cel; else cels.push(cel);
+      return { ...scene, drawingCels: cels.sort((a, b) => a.frame - b.frame || a.actor.localeCompare(b.actor)) };
+    }) }));
+  };
+
+  const updateFrameRasterLayers = (actor: CharacterId, rasterLayers: RasterDrawingLayer[]) => {
+    if (!activeScene || rasterLayers.length > 8) return;
+    const totalPayload = rasterLayers.reduce((total, layer) => total + (layer.dataUrl?.length ?? 0), 0);
+    if (totalPayload > 8_000_000) return;
+    setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => {
+      if (index !== activeSceneIndex) return scene;
+      const cels = [...(scene.drawingCels ?? [])];
+      const celIndex = cels.findIndex((cel) => cel.frame === currentFrame && cel.actor === actor);
+      const existing = celIndex >= 0 ? cels[celIndex] : null;
+      const strokes = existing?.strokes ?? resolveDrawingStrokesAtFrame(cels, actor, currentFrame);
+      const cel = {
+        id: existing?.id ?? createEditorId("cel"),
+        frame: currentFrame,
+        actor,
+        strokes,
+        rasterLayers
+      };
+      if (celIndex >= 0) cels[celIndex] = cel; else cels.push(cel);
+      return { ...scene, drawingCels: cels.sort((a, b) => a.frame - b.frame || a.actor.localeCompare(b.actor)) };
+    }) }));
+  };
+
+  const updateFrameRasterDrawing = (actor: CharacterId, rasterDataUrl: string | undefined) => {
+    if (!activeScene || (rasterDataUrl && rasterDataUrl.length > 1_500_000)) return;
+    setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => {
+      if (index !== activeSceneIndex) return scene;
+      const cels = [...(scene.drawingCels ?? [])];
+      const celIndex = cels.findIndex((cel) => cel.frame === currentFrame && cel.actor === actor);
+      const existing = celIndex >= 0 ? cels[celIndex] : null;
+      const strokes = existing?.strokes ?? resolveDrawingStrokesAtFrame(cels, actor, currentFrame);
+      const previousRaster = cels
+        .filter((cel) => cel.actor === actor && cel.frame <= currentFrame && (Boolean(cel.rasterDataUrl) || cel.rasterCleared === true))
+        .sort((a, b) => b.frame - a.frame)[0];
+      const shouldClearRaster = !rasterDataUrl && Boolean(previousRaster?.rasterDataUrl || previousRaster?.rasterCleared);
+      // An explicit blank raster exposure stops an earlier PNG cel holding.
+      const cel = {
+        id: existing?.id ?? createEditorId("cel"),
+        frame: currentFrame,
+        actor,
+        strokes,
+        ...(rasterDataUrl ? { rasterDataUrl } : {}),
+        ...(existing?.rasterLayers !== undefined ? { rasterLayers: existing.rasterLayers } : {}),
+        ...(shouldClearRaster ? { rasterCleared: true as const } : {})
+      };
+      if (celIndex >= 0) cels[celIndex] = cel; else cels.push(cel);
+      return { ...scene, drawingCels: cels.sort((a, b) => a.frame - b.frame || a.actor.localeCompare(b.actor)) };
+    }) }));
+  };
+
+  const updateCharacterStyleKeyframe = (actor: CharacterId, patch: Partial<Pick<CharacterStyleKeyframe, "faceStyle" | "handStyle">>) => {
+    if (!activeScene) return;
+    const resolved = evaluateCharacterStyle(characterLooks[actor], activeScene.characterStyleKeyframes, actor, currentFrame);
+    const base = { ...resolved, ...patch };
+    setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => {
+      if (index !== activeSceneIndex) return scene;
+      const keys = [...(scene.characterStyleKeyframes ?? [])];
+      const existingIndex = keys.findIndex((key) => key.actor === actor && key.frame === currentFrame);
+      const next: CharacterStyleKeyframe = {
+        id: existingIndex >= 0 ? keys[existingIndex].id : createEditorId("acting"),
+        frame: currentFrame, actor, faceStyle: base.faceStyle, handStyle: base.handStyle
+      };
+      if (existingIndex >= 0) keys[existingIndex] = next; else keys.push(next);
+      return { ...scene, characterStyleKeyframes: keys.sort((a, b) => a.frame - b.frame || a.actor.localeCompare(b.actor)) };
+    }) }));
+    setNotice(`Updated ${actor.toUpperCase()} acting style at frame ${currentFrame}.`);
+  };
+
+  const clearCharacterStyleKeyframe = (actor: CharacterId) => {
+    if (!activeScene) return;
+    setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => index !== activeSceneIndex ? scene : {
+      ...scene, characterStyleKeyframes: (scene.characterStyleKeyframes ?? []).filter((key) => !(key.actor === actor && key.frame === currentFrame))
+    }) }));
+    setNotice(`Removed ${actor.toUpperCase()} acting key at frame ${currentFrame}.`);
   };
 
   const applyPosePreset = (preset: PosePresetId) => {
@@ -652,8 +886,9 @@ export function Studio() {
   };
 
   const reviewActiveScene = async () => {
-    if (!activeScene || !securityConfigured || (accessCodeRequired && !accessCode.trim())) {
-      setError(!securityConfigured ? "Configure STICKFORGE_ACCESS_CODE on the server first." : "Enter the Studio Access Code first.");
+    if (!activeScene || !groqConfigured) {
+      setError(!groqConfigured ? "Add your Groq API key in Settings first." : "Select a scene first.");
+      if (!groqConfigured) setActivePanel("settings");
       return;
     }
     setReviewBusy(true); setError(""); setSceneReview(null);
@@ -661,7 +896,7 @@ export function Studio() {
       const context = storyboard.scenes.map((scene, index) => `${index + 1}. ${scene.title}: ${scene.summary}`).join("\n");
       const response = await fetch("/api/review-scene", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...(accessCodeRequired ? { "x-studio-access-code": accessCode } : {}) },
+        headers: groqRequestHeaders(),
         body: JSON.stringify({ scene: { id: activeScene.id, title: activeScene.title, summary: activeScene.summary, durationFrames: activeScene.durationFrames, beats: activeScene.beats, rigKeyframes: sampleAiReviewKeyframes(activeRigKeyframes), cameraKeyframes: activeScene.cameraKeyframes, environment: activeScene.environment, environmentProps: activeScene.environmentProps }, context, model })
       });
       const data = await response.json();
@@ -673,8 +908,9 @@ export function Studio() {
   };
 
   const regenerateActiveScene = async () => {
-    if (!activeScene || !securityConfigured || (accessCodeRequired && !accessCode.trim())) {
-      setError(!securityConfigured ? "Configure STICKFORGE_ACCESS_CODE on the server first." : "Enter the Studio Access Code first.");
+    if (!activeScene || !groqConfigured) {
+      setError(!groqConfigured ? "Add your Groq API key in Settings first." : "Select a scene first.");
+      if (!groqConfigured) setActivePanel("settings");
       return;
     }
     setRegenerateBusy(true); setError("");
@@ -682,7 +918,7 @@ export function Studio() {
       const context = storyboard.scenes.map((scene, index) => `${index + 1}. ${scene.title}: ${scene.summary}`).join("\n");
       const response = await fetch("/api/regenerate-scene", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...(accessCodeRequired ? { "x-studio-access-code": accessCode } : {}) },
+        headers: groqRequestHeaders(),
         body: JSON.stringify({
           scene: { id: activeScene.id, title: activeScene.title, summary: activeScene.summary, durationFrames: activeScene.durationFrames, beats: activeScene.beats, rigKeyframes: sampleAiReviewKeyframes(activeRigKeyframes), cameraKeyframes: activeScene.cameraKeyframes, environment: activeScene.environment, environmentProps: activeScene.environmentProps },
           context,
@@ -694,12 +930,16 @@ export function Studio() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "Scene regeneration failed.");
       const replacement = data.scene as AnimationScene;
-      const withKeys = { ...replacement, rigKeyframes: compileBeatsToKeyframes(replacement.beats, replacement.durationFrames) };
+      const withKeys = mergeRegeneratedSceneData(activeScene, {
+        ...replacement,
+        rigKeyframes: compileBeatsToKeyframes(replacement.beats, replacement.durationFrames)
+      });
       setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => index === activeSceneIndex ? withKeys : scene) }));
       setSelectedBeatId(withKeys.beats[0]?.id ?? null);
       setCurrentFrame(0);
       setSceneReview(null);
-      setNotice(`Scene regenerated with ${data.model ?? model}; other scenes were preserved.`);
+      const droppedJointCount = (activeScene.environmentJoints?.length ?? 0) - (withKeys.environmentJoints?.length ?? 0);
+      setNotice(`Scene regenerated with ${data.model ?? model}; drawings and acting keys were preserved${droppedJointCount ? `; ${droppedJointCount} physics joint(s) were removed because their props no longer exist` : ""}.`);
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Scene regeneration failed."); }
     finally { setRegenerateBusy(false); }
   };
@@ -708,19 +948,36 @@ export function Studio() {
     const allowed = /\.(mp3|wav|ogg|m4a|aac|webm)$/i.test(file.name) || file.type.startsWith("audio/");
     if (!allowed) { setError("Choose an MP3, WAV, OGG, M4A, AAC or browser-supported audio file."); return; }
     if (file.size > 12 * 1024 * 1024) { setError("Audio track limit is 12 MiB per file."); return; }
+    if (kind === "foley" && !activeScene) { setError("Select a scene before adding Foley audio."); return; }
     if (kind === "foley" && foleyTracks.length >= 24) { setError("Foley track limit is 24 clips. Remove a clip before adding another."); return; }
     if (kind === "foley" && foleyTracks.reduce((total, track) => total + track.data.byteLength, 0) + file.size > 48 * 1024 * 1024) { setError("Combined Foley media is limited to 48 MiB per project session."); return; }
     try {
       const data = await file.arrayBuffer();
       if (!data.byteLength) throw new Error("The selected audio file is empty.");
-      const asset = { id: createEditorId("foley"), name: file.name.slice(0, 120), data, volume: kind === "music" ? 0.42 : kind === "dialogue" ? 0.85 : 0.9, startFrame: kind === "foley" ? currentFrame : 0 };
-      if (kind === "music") setMusicTrack(asset); else if (kind === "dialogue") setDialogueTrack(asset); else setFoleyTracks((current) => [...current, asset]);
-      setNotice(`${kind === "music" ? "Music" : kind === "dialogue" ? "Dialogue" : "Foley"} track imported for this browser session.`);
+      const asset: ImportedAudioAsset = { id: createEditorId("audio"), name: file.name.slice(0, 120), data, volume: kind === "music" ? 0.42 : kind === "dialogue" ? 0.85 : 0.9, startFrame: kind === "foley" ? currentFrame : 0, ...(kind === "foley" && activeScene ? { sceneId: activeScene.id } : {}) };
+      let persisted = false;
+      try { await saveAudioAsset(asset.id, data); persisted = true; } catch { /* The current session remains usable; portable export embeds the asset. */ }
+      if (kind === "music") {
+        if (persisted && musicTrack) void deleteAudioAsset(musicTrack.id).catch(() => undefined);
+        setMusicTrack(asset);
+      } else if (kind === "dialogue") {
+        if (persisted && dialogueTrack) void deleteAudioAsset(dialogueTrack.id).catch(() => undefined);
+        setDialogueTrack(asset);
+      } else setFoleyTracks((current) => [...current, asset]);
+      if (!persisted) setNotice("Audio đã được import cho phiên này, nhưng IndexedDB không khả dụng; hãy xuất file .stickforge để giữ audio.");
+      else if (!storageWriteBlocked) setNotice(`${kind === "music" ? "Music" : kind === "dialogue" ? "Dialogue" : "Foley"} track imported and stored with this project.`);
       setError("");
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Unable to read audio file."); }
   };
-  const clearAudioTrack = (kind: "music" | "dialogue") => { if (kind === "music") setMusicTrack(null); else setDialogueTrack(null); };
-  const removeFoleyTrack = (id: string) => setFoleyTracks((current) => current.filter((track) => track.id !== id));
+  const clearAudioTrack = (kind: "music" | "dialogue") => {
+    const existing = kind === "music" ? musicTrack : dialogueTrack;
+    if (existing) void deleteAudioAsset(existing.id).catch(() => undefined);
+    if (kind === "music") setMusicTrack(null); else setDialogueTrack(null);
+  };
+  const removeFoleyTrack = (id: string) => {
+    void deleteAudioAsset(id).catch(() => undefined);
+    setFoleyTracks((current) => current.filter((track) => track.id !== id));
+  };
   const updateFoleyTrackVolume = (id: string, value: number) => {
     const volume = Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
     setFoleyTracks((current) => current.map((track) => track.id === id ? { ...track, volume } : track));
@@ -730,7 +987,22 @@ export function Studio() {
     if (kind === "music") setMusicTrack((current) => current ? { ...current, volume } : current);
     else if (kind === "dialogue") setDialogueTrack((current) => current ? { ...current, volume } : current);
   };
-  const updateFoleyStartFrame = (id: string, startFrame: number) => setFoleyTracks((current) => current.map((track) => track.id === id ? { ...track, startFrame: Math.max(0, Math.min(totalFrames - 1, Math.round(startFrame))) } : track));
+  const updateFoleyStartFrame = (id: string, startFrame: number) => setFoleyTracks((current) => current.map((track) => {
+    if (track.id !== id) return track;
+    const safeFrame = track.sceneId
+      ? clampSceneLocalAudioFrame(storyboard.scenes, track.sceneId, startFrame)
+      : null;
+    return { ...track, startFrame: safeFrame ?? 0 };
+  }));
+  const assignFoleyTrackToActiveScene = (id: string) => {
+    if (!activeScene) return;
+    const startFrame = clampSceneLocalAudioFrame(storyboardRef.current.scenes, activeScene.id, currentFrame) ?? 0;
+    setFoleyTracks((current) => current.map((track) => track.id === id
+      ? { ...track, sceneId: activeScene.id, startFrame }
+      : track));
+    setNotice("Đã gán lại Foley clip vào scene hiện tại. Clip sẽ đi theo scene khi đổi thứ tự.");
+    setError("");
+  };
   const importGeneratedFoley = async (name: string, dataUrl: string) => {
     try {
       const comma = dataUrl.indexOf(",");
@@ -743,14 +1015,26 @@ export function Studio() {
       for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
       const audioBuffer = new ArrayBuffer(bytes.byteLength);
       new Uint8Array(audioBuffer).set(bytes);
-      setFoleyTracks((current) => [...current, { id: createEditorId("foley"), name: name.slice(0, 120), data: audioBuffer, volume: 0.9, startFrame: selectedBeat ? selectedBeat.startFrame + Math.round((selectedBeat.endFrame - selectedBeat.startFrame) * selectedBeat.contactRatio) : currentFrame }]);
+      if (!activeScene) throw new Error("Select a scene before adding generated Foley.");
+      const generatedAsset: ImportedAudioAsset = { id: createEditorId("foley"), name: name.slice(0, 120), data: audioBuffer, volume: 0.9, startFrame: selectedBeat ? selectedBeat.startFrame + Math.round((selectedBeat.endFrame - selectedBeat.startFrame) * selectedBeat.contactRatio) : currentFrame, sceneId: activeScene.id };
+      let persisted = false;
+      try { await saveAudioAsset(generatedAsset.id, audioBuffer); persisted = true; } catch { /* Keep the generated audio available in the current session. */ }
+      setFoleyTracks((current) => [...current, generatedAsset]);
       setActivePanel("audio");
-      setNotice("AI Foley added to the timeline at the selected beat's impact frame.");
+      setNotice(persisted
+        ? "AI Foley added to the timeline at the selected beat's impact frame."
+        : "AI Foley is available in this session but could not be saved to IndexedDB. Export the .stickforge project to preserve it.");
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Unable to import generated Foley."); }
   };
 
   const analyzeRenderedFrames = async () => {
     if (!activeScene) return;
+    const openRouterKey = mediaApiKeys.openRouter.trim();
+    if (!openRouterKey) {
+      setError("Add your OpenRouter API key in Settings first.");
+      setActivePanel("settings");
+      return;
+    }
     setVisionBusy(true); setError(""); setVisionReview(null);
     try {
       const source = document.createElement("canvas");
@@ -759,29 +1043,48 @@ export function Studio() {
       preview.width = 640; preview.height = 360;
       const previewContext = preview.getContext("2d");
       if (!previewContext) throw new Error("Unable to prepare the frame review canvas.");
-      const sampleFrames = [...new Set([0, Math.round((activeScene.durationFrames - 1) * 0.25), Math.round((activeScene.durationFrames - 1) * 0.5), Math.round((activeScene.durationFrames - 1) * 0.75), Math.max(0, activeScene.durationFrames - 1)])];
+      const motionCanvas = document.createElement("canvas");
+      motionCanvas.width = 640; motionCanvas.height = 360;
+      const motionContext = motionCanvas.getContext("2d", { willReadFrequently: true });
+      if (!motionContext) throw new Error("Unable to prepare motion diagnostics.");
+      await preloadDrawingRasterCels(activeScene.drawingCels);
+      const sampleFrames = selectVisionSampleFrames(activeScene.durationFrames, activeScene.beats, 8);
       const frames = sampleFrames.map((frame) => {
-        renderAnimationFrameToCanvas(source, frame, activeScene.durationFrames, activeSceneIndex, activeScene.beats, activeRigKeyframes, characterProportions, activeScene.cameraKeyframes, activeScene.environment, activeScene.environmentProps);
+        renderAnimationFrameToCanvas(source, frame, activeScene.durationFrames, activeSceneIndex, activeScene.beats, activeRigKeyframes, characterProportions, activeScene.cameraKeyframes, activeScene.environment, activeScene.environmentProps, activeScene.drawingCels, characterLooks, activeScene.characterStyleKeyframes, activeScene.environmentJoints);
         previewContext.clearRect(0, 0, preview.width, preview.height);
         previewContext.drawImage(source, 0, 0, preview.width, preview.height);
         return { frame, imageDataUrl: preview.toDataURL("image/jpeg", 0.68) };
       });
+      let previousMotionFrame: { frame: number; pixels: Uint8ClampedArray } | null = null;
+      const motionMetrics: FrameMotionMetric[] = [];
+      for (const frame of sampleFrames) {
+        renderAnimationFrameToCanvas(source, frame, activeScene.durationFrames, activeSceneIndex, activeScene.beats, activeRigKeyframes, characterProportions, activeScene.cameraKeyframes, activeScene.environment, activeScene.environmentProps, activeScene.drawingCels, characterLooks, activeScene.characterStyleKeyframes, activeScene.environmentJoints);
+        motionContext.clearRect(0, 0, motionCanvas.width, motionCanvas.height);
+        motionContext.drawImage(source, 0, 0, motionCanvas.width, motionCanvas.height);
+        const pixels = motionContext.getImageData(0, 0, motionCanvas.width, motionCanvas.height).data;
+        if (previousMotionFrame) motionMetrics.push(estimateOpticalFlowMotion(previousMotionFrame.pixels, pixels, motionCanvas.width, motionCanvas.height, previousMotionFrame.frame, frame));
+        previousMotionFrame = { frame, pixels: new Uint8ClampedArray(pixels) };
+      }
       const response = await fetch("/api/media/vision", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...(accessCode.trim() ? { "x-studio-access-code": accessCode.trim() } : {}) },
-        body: JSON.stringify({ title: activeScene.title, frames })
+        headers: {
+          "Content-Type": "application/json",
+          "x-openrouter-api-key": openRouterKey
+        },
+        body: JSON.stringify({ title: activeScene.title, frames, motionMetrics })
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "Rendered-frame visual QA failed.");
-      setVisionReview(data.review);
-      setNotice(`Vision QA analyzed ${data.framesAnalyzed} rendered keyframes with ${data.model}.`);
+      setVisionReview({ ...data.review, motionMetrics });
+      setNotice(`Vision QA analyzed ${data.framesAnalyzed} samples and ${motionMetrics.length} motion transitions with ${data.model}.`);
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Rendered-frame visual QA failed."); }
     finally { setVisionBusy(false); }
   };
 
   const regenerateSelectedBeat = async () => {
-    if (!activeScene || !selectedBeat || !securityConfigured || (accessCodeRequired && !accessCode.trim())) {
-      setError(!securityConfigured ? "Configure STICKFORGE_ACCESS_CODE on the server first." : accessCodeRequired && !accessCode.trim() ? "Enter the Studio Access Code first." : "Select a shot to regenerate.");
+    if (!activeScene || !selectedBeat || !groqConfigured) {
+      setError(!groqConfigured ? "Add your Groq API key in Settings first." : "Select a shot to regenerate.");
+      if (!groqConfigured) setActivePanel("settings");
       return;
     }
     setShotRegenerateBusy(true); setError("");
@@ -789,7 +1092,7 @@ export function Studio() {
       const context = storyboard.scenes.map((scene, index) => `${index + 1}. ${scene.title}: ${scene.summary}`).join("\n");
       const response = await fetch("/api/regenerate-beat", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...(accessCodeRequired ? { "x-studio-access-code": accessCode } : {}) },
+        headers: groqRequestHeaders(),
         body: JSON.stringify({
           scene: { id: activeScene.id, title: activeScene.title, summary: activeScene.summary, durationFrames: activeScene.durationFrames, beats: activeScene.beats, rigKeyframes: sampleAiReviewKeyframes(activeRigKeyframes), cameraKeyframes: activeScene.cameraKeyframes, environment: activeScene.environment, environmentProps: activeScene.environmentProps },
           beatId: selectedBeat.id,
@@ -834,6 +1137,7 @@ export function Studio() {
     if (!exportFrames) return;
     setExporting(true); setExportProgress(0); setError("");
     try {
+      await preloadDrawingRasterCels(storyboard.scenes.flatMap((scene) => scene.drawingCels ?? []));
       const canvas = document.createElement("canvas");
       canvas.width = 480; canvas.height = 270;
       const context = canvas.getContext("2d", { willReadFrequently: true });
@@ -860,7 +1164,7 @@ export function Studio() {
         }
         const current = scenes[sceneIndex];
         const localFrame = sample.frame - current.startFrame;
-        renderAnimationFrameToCanvas(canvas, localFrame, current.scene.durationFrames, current.index, current.scene.beats, current.keys, characterProportions, current.scene.cameraKeyframes, current.scene.environment, current.scene.environmentProps);
+        renderAnimationFrameToCanvas(canvas, localFrame, current.scene.durationFrames, current.index, current.scene.beats, current.keys, characterProportions, current.scene.cameraKeyframes, current.scene.environment, current.scene.environmentProps, current.scene.drawingCels, characterLooks, current.scene.characterStyleKeyframes, current.scene.environmentJoints);
         const image = context.getImageData(0, 0, canvas.width, canvas.height);
         frames.push({ pixels: quantizeRgb332(image.data), delayCentiseconds: sample.delayCentiseconds });
         const completedFrames = sample.frame + sample.sourceFrameCount;
@@ -1227,14 +1531,20 @@ export function Studio() {
     const exportCanvas = document.createElement("canvas");
     exportCanvas.width = 1920;
     exportCanvas.height = 1080;
-    const exportContext = exportCanvas.getContext("2d");
-    if (!exportContext) {
+    const exportContext = exportCanvas.getContext("2d", { alpha: false });
+    const renderCanvas = document.createElement("canvas");
+    renderCanvas.width = 960;
+    renderCanvas.height = 540;
+    if (!exportContext || !renderCanvas.getContext("2d", { alpha: false })) {
       setError("Không thể khởi tạo canvas xuất video.");
       setExporting(false);
       return;
     }
-    // Renderer uses a 960×540 logical stage; scale the backing canvas for 1080p output.
-    exportContext.setTransform(2, 0, 0, 2, 0, 0);
+    // Run the rig/VFX renderer at its native 960×540 logical resolution, then
+    // upscale the finished frame once. Rendering 4× as many pixels per frame
+    // was wasting main-thread time and caused the old export to miss 24 FPS.
+    exportContext.imageSmoothingEnabled = true;
+    exportContext.imageSmoothingQuality = "high";
 
     let videoStream: MediaStream | null = null;
     let combinedStream: MediaStream | null = null;
@@ -1243,32 +1553,46 @@ export function Studio() {
     let stoppedPromise: Promise<Blob> | null = null;
 
     try {
+      await preloadDrawingRasterCels(exportScenes.flatMap((item) => item.scene.drawingCels ?? []));
       audioBus = await createCombatAudioBus(masterSfxVolume);
       const audioEvents = buildAudioCueEvents(exportScenes.map((item) => item.scene), 24);
       // Prepare imported audio tracks now, then start the full score only after MediaRecorder starts.
       // Scheduling an absolute frame again from inside the frame loop would add the elapsed offset twice.
-      const prepareImportedTrack = async (track: ImportedAudioAsset | null, loop: boolean): Promise<(() => void) | null> => {
+      const importedAudioWarnings: string[] = [];
+      const prepareImportedTrack = async (track: ImportedAudioAsset | null, loop: boolean, sceneOffsetFrames = 0): Promise<(() => void) | null> => {
         if (!track || filmFrames <= 0) return null;
-        const decoded = await audioBus!.context.decodeAudioData(track.data.slice(0));
-        const source = audioBus!.context.createBufferSource();
-        const gain = audioBus!.context.createGain();
-        source.buffer = decoded;
-        source.loop = loop;
-        gain.gain.value = Math.max(0, Math.min(1, track.volume));
-        source.connect(gain);
-        gain.connect(audioBus!.masterGain);
-        const offsetSeconds = Math.max(0, Math.min(filmFrames / 24, track.startFrame / 24));
-        const remaining = Math.max(0, filmFrames / 24 - offsetSeconds);
-        if (remaining <= 0) return null;
-        return () => {
-          const startAt = audioBus!.context.currentTime + 0.05 + offsetSeconds;
-          source.start(startAt, 0);
-          source.stop(startAt + remaining);
-        };
+        try {
+          const decoded = await audioBus!.context.decodeAudioData(track.data.slice(0));
+          const source = audioBus!.context.createBufferSource();
+          const gain = audioBus!.context.createGain();
+          source.buffer = decoded;
+          source.loop = loop;
+          gain.gain.value = Math.max(0, Math.min(1, track.volume));
+          source.connect(gain);
+          gain.connect(audioBus!.masterGain);
+          const offsetSeconds = Math.max(0, Math.min(filmFrames / 24, (track.startFrame + sceneOffsetFrames) / 24));
+          const remaining = Math.max(0, filmFrames / 24 - offsetSeconds);
+          if (remaining <= 0) return null;
+          return () => {
+            const startAt = audioBus!.context.currentTime + 0.05 + offsetSeconds;
+            source.start(startAt, 0);
+            source.stop(startAt + remaining);
+          };
+        } catch {
+          // A malformed/unsupported imported clip must not cancel the entire film export.
+          importedAudioWarnings.push(track.name);
+          return null;
+        }
       };
       const startMusicTrack = await prepareImportedTrack(musicTrack, true);
       const startDialogueTrack = await prepareImportedTrack(dialogueTrack, false);
-      const startFoleyTracks = (await Promise.all(foleyTracks.map((track) => prepareImportedTrack(track, false)))).filter((start): start is () => void => Boolean(start));
+      const timedScenes = exportScenes.map(({ scene }) => ({ id: scene.id, durationFrames: scene.durationFrames }));
+      const sceneOffsets = new Map<string, number>(timedScenes.map((scene): [string, number] => [scene.id, getSceneFrameOffset(timedScenes, scene.id) ?? -1]));
+      const startFoleyTracks = (await Promise.all(foleyTracks.map((track) => {
+        if (!track.sceneId) return Promise.resolve(null);
+        const sceneOffset = sceneOffsets.get(track.sceneId);
+        return sceneOffset === undefined || sceneOffset < 0 ? Promise.resolve(null) : prepareImportedTrack(track, false, sceneOffset);
+      }))).filter((start): start is () => void => Boolean(start));
 
       // Keep the browser's capture clock fixed at 24 FPS. Manual frame-request
       // timestamps follow render-loop completion time; if the main thread stalls,
@@ -1316,8 +1640,7 @@ export function Studio() {
         // Drive the rendered pose from the same wall clock used by the 24 FPS
         // capture/audio timelines. When rendering falls behind, advance to the
         // current film frame instead of stretching the recording into slow motion.
-        const dueFrame = Math.min(filmFrames, Math.floor((performance.now() - exportClockStart) / frameDurationMs));
-        if (dueFrame >= filmFrames) break;
+        const dueFrame = getDueExportFrame(performance.now() - exportClockStart, frameDurationMs, filmFrames);
         if (dueFrame > absoluteFrame) {
           skippedFrames += dueFrame - absoluteFrame;
           absoluteFrame = dueFrame;
@@ -1330,17 +1653,20 @@ export function Studio() {
         const currentExport = exportScenes[sceneIndex];
         if (!currentExport) throw new Error("Không thể xác định cảnh tại frame xuất hiện tại.");
         const localFrame = absoluteFrame - sceneStartFrame;
-        renderAnimationFrameToCanvas(exportCanvas, localFrame, currentExport.scene.durationFrames, sceneIndex, currentExport.scene.beats, currentExport.keyframes, characterProportions, currentExport.scene.cameraKeyframes, currentExport.scene.environment, currentExport.scene.environmentProps);
+        renderAnimationFrameToCanvas(renderCanvas, localFrame, currentExport.scene.durationFrames, sceneIndex, currentExport.scene.beats, currentExport.keyframes, characterProportions, currentExport.scene.cameraKeyframes, currentExport.scene.environment, currentExport.scene.environmentProps, currentExport.scene.drawingCels, characterLooks, currentExport.scene.characterStyleKeyframes, currentExport.scene.environmentJoints);
+        exportContext.clearRect(0, 0, exportCanvas.width, exportCanvas.height);
+        exportContext.drawImage(renderCanvas, 0, 0, exportCanvas.width, exportCanvas.height);
         absoluteFrame += 1;
         if (absoluteFrame % 24 === 0 || absoluteFrame === filmFrames) {
           setExportProgress(Math.round((absoluteFrame / filmFrames) * 100));
         }
         const nextFrameDeadline = exportClockStart + absoluteFrame * frameDurationMs;
+        // Let the browser compositor observe the freshly drawn canvas before
+        // the next frame. Then wait only for the remainder of this 24 FPS slot.
+        // If rendering is already late, do not add another full frame of delay.
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
         const waitMs = nextFrameDeadline - performance.now();
-        // Always yield to the browser, even when late. Without a macrotask
-        // yield, a slow synchronous renderer can monopolize the main thread
-        // and starve MediaRecorder capture/encoding and UI/audio callbacks.
-        await new Promise<void>((resolve) => window.setTimeout(resolve, Math.max(0, waitMs)));
+        if (waitMs > 0) await new Promise<void>((resolve) => window.setTimeout(resolve, waitMs));
       }
 
       // Keep the final frame and final audio tail in the recording before stopping.
@@ -1361,7 +1687,10 @@ export function Studio() {
       window.setTimeout(() => URL.revokeObjectURL(url), 15_000);
       setExportProgress(100);
       const frameWarning = skippedFrames > 0 ? ` · ${skippedFrames} frame bị bỏ để giữ nhịp 24 FPS; đóng ứng dụng nặng nếu muốn chuyển động mượt hơn.` : "";
-      setNotice(`Đã xuất toàn bộ phim · ${filmFrames} frame timeline · ${(filmFrames / 24).toFixed(2)} giây · 1920×1080 · 24 FPS · ${format.toUpperCase()} + synthesized combat SFX.${frameWarning}`);
+      const audioWarning = importedAudioWarnings.length > 0
+        ? ` · Bỏ qua ${importedAudioWarnings.length} audio track không giải mã được: ${importedAudioWarnings.slice(0, 3).join(", ")}${importedAudioWarnings.length > 3 ? ", …" : ""}.`
+        : "";
+      setNotice(`Đã xuất toàn bộ phim · ${filmFrames} frame timeline · ${(filmFrames / 24).toFixed(2)} giây · 1920×1080 · capture target 24 FPS · ${format.toUpperCase()} + synthesized combat SFX.${frameWarning}${audioWarning}`);
     } catch (caught) {
       if (recorder && recorder.state !== "inactive") {
         try { recorder.stop(); } catch { /* Ignore a recorder already being stopped. */ }
@@ -1389,11 +1718,13 @@ export function Studio() {
       intensity,
       model,
       speed,
-      characterProportions
+      characterProportions,
+      characterLooks,
+      audioTracks: audioTracksForPortableProject(musicTrack, dialogueTrack, foleyTracks)
     };
-    const serialized = serializeProjectFile(snapshot, "2.1.3");
+    const serialized = serializeProjectFile(snapshot, "2.5.0");
     if (!serialized) {
-      setError("Không thể xuất project: dữ liệu không hợp lệ hoặc vượt giới hạn 5 MiB.");
+      setError("Không thể xuất project: dữ liệu không hợp lệ hoặc vượt giới hạn 112 MiB.");
       return;
     }
     const blob = new Blob([serialized], { type: "application/vnd.stickforge.project+json" });
@@ -1415,7 +1746,7 @@ export function Studio() {
     if (!file) return;
     setError("");
     try {
-      if (file.size > MAX_PROJECT_FILE_BYTES) throw new Error("Project file vượt giới hạn import 5 MiB.");
+      if (file.size > MAX_PROJECT_FILE_BYTES) throw new Error("Project file vượt giới hạn import 112 MiB.");
       const result = parseProjectFile(await file.text());
       if (!result.ok) throw new Error(result.error);
       const imported = result.project;
@@ -1431,6 +1762,22 @@ export function Studio() {
       setModel(imported.model);
       setSpeed(imported.speed);
       setCharacterProportions(imported.characterProportions);
+      setCharacterLooks(imported.characterLooks);
+      const importedAudio = imported.audioTracks;
+      if (importedAudio) {
+        const [music, dialogue, foley] = await Promise.all([
+          importedAudio.music ? restoreAudioAsset(importedAudio.music) : Promise.resolve(null),
+          importedAudio.dialogue ? restoreAudioAsset(importedAudio.dialogue) : Promise.resolve(null),
+          Promise.all(importedAudio.foley.map(restoreAudioAsset))
+        ]);
+        setMusicTrack(music);
+        setDialogueTrack(dialogue);
+        setFoleyTracks(foley.filter((track): track is ImportedAudioAsset => Boolean(track)));
+      } else {
+        setMusicTrack(null);
+        setDialogueTrack(null);
+        setFoleyTracks([]);
+      }
       setActiveSceneIndex(0);
       setSelectedBeatId(imported.storyboard.scenes[0]?.beats[0]?.id ?? null);
       setCurrentFrame(0);
@@ -1438,8 +1785,8 @@ export function Studio() {
       selectOnlyRigKeyframe(null);
       setStorageWriteBlocked(false);
       setNotice(result.legacy
-        ? "Đã import legacy project v0.x và chuyển đổi sang dữ liệu tương thích v2.1.3."
-        : "Đã import project STICKFORGE thành công.");
+        ? "Đã import legacy project v0.x và chuyển đổi sang dữ liệu tương thích v2.5.0."
+        : "Đã import project STICKFORGE thành công, bao gồm audio assets nếu có trong file.");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Không thể import project file.");
     } finally {
@@ -1502,6 +1849,7 @@ export function Studio() {
     setStorageWriteBlocked(false);
     setStoryboardTracked(DEFAULT_STORYBOARD);
     setCharacterProportions({ vector: { ...DEFAULT_CHARACTER_PROPORTIONS.vector }, raze: { ...DEFAULT_CHARACTER_PROPORTIONS.raze } });
+    setCharacterLooks({ vector: { ...DEFAULT_CHARACTER_LOOKS.vector }, raze: { ...DEFAULT_CHARACTER_LOOKS.raze } });
     setProjectName("VECTOR vs RAZE — First Contact");
     setDurationSeconds(DEFAULT_STORYBOARD.durationSeconds);
     setActiveSceneIndex(0);
@@ -1524,13 +1872,13 @@ export function Studio() {
         </div>
 
         <div className="workspace-label">WORKSPACE</div>
-        <button className="nav-item active"><Film size={17} /> Studio <span className="nav-dot" /></button>
-        <button className={`nav-item ${activePanel === "characters" ? "selected" : ""}`} onClick={() => setActivePanel("characters")}><Library size={17} /> Character library <span className="nav-count">02</span></button>
-        <button className={`nav-item ${activePanel === "assets" ? "selected" : ""}`} onClick={() => setActivePanel("assets")}><Layers3 size={17} /> Assets & effects</button>
         <button className={`nav-item ${activePanel === "director" ? "selected" : ""}`} onClick={() => setActivePanel("director")}><WandSparkles size={17} /> AI director</button>
-        <button className={`nav-item ${activePanel === "combat" ? "selected" : ""}`} onClick={() => setActivePanel("combat")}><Crosshair size={17} /> Combat lab</button>
-        <button className={`nav-item ${activePanel === "audio" ? "selected" : ""}`} onClick={() => setActivePanel("audio")}><AudioLines size={17} /> Audio timeline</button>
-        <button className={`nav-item ${activePanel === "cloud" ? "selected" : ""}`} onClick={() => setActivePanel("cloud")}><Cloud size={17} /> Cloud sync</button>
+        <button className={`nav-item ${activePanel === "rig" ? "selected" : ""}`} onClick={() => setActivePanel("rig")}><KeyRound size={17} /> Rig & keyframes</button>
+        <button className={`nav-item ${activePanel === "combat" ? "selected" : ""}`} onClick={() => setActivePanel("combat")}><Crosshair size={17} /> Combat & shots</button>
+        <button className={`nav-item ${activePanel === "characters" ? "selected" : ""}`} onClick={() => setActivePanel("characters")}><Library size={17} /> Characters <span className="nav-count">02</span></button>
+        <button className={`nav-item ${activePanel === "assets" ? "selected" : ""}`} onClick={() => setActivePanel("assets")}><Layers3 size={17} /> Assets & effects</button>
+        <button className={`nav-item ${activePanel === "audio" ? "selected" : ""}`} onClick={() => setActivePanel("audio")}><AudioLines size={17} /> Audio</button>
+        <button className={`nav-item ${activePanel === "settings" ? "selected" : ""}`} onClick={() => setActivePanel("settings")}><Settings2 size={17} /> Settings</button>
 
         <div className="sidebar-divider" />
         <div className="workspace-label">PROJECT</div>
@@ -1542,19 +1890,19 @@ export function Studio() {
         <button className="nav-item" onClick={loadDemo}><RefreshCw size={16} /> Reset demo project</button>
 
         <div className="sidebar-spacer" />
-        <div className={`connection-card ${groqConfigured && securityConfigured ? "connected" : "disconnected"}`}>
-          <div className="connection-top"><span className="connection-led" /><strong>{!securityConfigured ? "Deployment security missing" : groqConfigured ? "Groq key configured" : "Groq not configured"}</strong></div>
-          <p>{!securityConfigured ? "Set STICKFORGE_ACCESS_CODE (16+ characters) before public deployment." : groqConfigured ? "Server API key detected. Ready to direct." : "Add GROQ_API_KEY to enable AI generation."}</p>
-          <a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Manage Groq API key <ChevronRight size={13} /></a>
+        <div className={`connection-card ${groqConfigured ? "connected" : "disconnected"}`}>
+          <div className="connection-top"><span className="connection-led" /><strong>{groqConfigured ? "Groq connected" : "API key required"}</strong></div>
+          <p>{groqApiKey ? "Using the key saved in this browser." : "Add your personal Groq key in Settings."}</p>
+          <button className="connection-settings" onClick={() => setActivePanel("settings")}>Configure API <ChevronRight size={13} /></button>
         </div>
-        <div className="sidebar-footer"><span>STICKFORGE v2.1.3</span><span>STUDIO RELEASE</span></div>
+        <div className="sidebar-footer"><span>STICKFORGE v2.5.0</span><span>PERSONAL STUDIO</span></div>
       </aside>
 
       <main className="main-workspace">
         <header className="topbar">
           <div className="breadcrumb"><span>Projects</span><ChevronRight size={14} /><strong>{projectName}</strong><span className="draft-pill">DRAFT</span></div>
           <div className="topbar-actions">
-            <span className="save-state"><Cloud size={14} /> Saved locally · {savedAt}</span>
+            <span className="save-state"><HardDrive size={14} /> Saved locally · {savedAt}</span>
             <input ref={projectFileInputRef} className="sr-only" type="file" accept=".stickforge,.json,application/json" onChange={importProjectFile} />
             <button className="project-file-button" title="Import project (.stickforge / legacy JSON)" onClick={() => projectFileInputRef.current?.click()}><FileUp size={15} /><span>Open</span></button>
             <button className="project-file-button" title="Export portable project file" onClick={exportProjectFile}><FileDown size={15} /><span>Save project</span></button>
@@ -1579,7 +1927,7 @@ export function Studio() {
                 <div className="preview-tools"><button className="small-icon-button" title="Undo (Ctrl+Z)" onClick={undo} disabled={historyCounts.undo === 0}><Undo2 size={15} /></button><button className="small-icon-button" title="Redo (Ctrl+Shift+Z)" onClick={redo} disabled={historyCounts.redo === 0}><Redo2 size={15} /></button><span className="resolution-chip">960 × 540</span><span className="fps-chip">24 FPS</span><button className={`small-icon-button ${onionSkin ? "selected" : ""}`} title="Toggle onion skin" onClick={() => setOnionSkin((value) => !value)}>{onionSkin ? <Eye size={15} /> : <EyeOff size={15} />}</button><button className={`small-icon-button ${smearFrames ? "selected" : ""}`} title="Toggle smear frames" onClick={() => setSmearFrames((value) => !value)}><WandSparkles size={15} /></button><button className={`small-icon-button ${showCombatZones ? "selected" : ""}`} title="Toggle hitbox / hurtbox overlay" onClick={() => setShowCombatZones((value) => !value)}><Crosshair size={15} /></button><button className="small-icon-button" title="Toggle rig collision overlay" onClick={() => setShowCollisions((value) => !value)}><MoreHorizontal size={17} /></button></div>
               </div>
               <div className="canvas-frame">
-                <AnimationPreview frame={currentFrame} totalFrames={totalFrames} sceneIndex={activeSceneIndex} canvasRef={canvasRef} beats={activeScene?.beats ?? []} keyframes={activeRigKeyframes} showMotionPaths={showMotionPaths} editorActor={rigActor} directManipulation={activePanel === "rig" && directManipulation && !playing} showCollisions={showCollisions} showCombatZones={showCombatZones} selectedBeatId={selectedBeatId} onionSkin={onionSkin} smearFrames={smearFrames} characterProportions={characterProportions} cameraKeyframes={activeScene?.cameraKeyframes} environment={activeScene?.environment} environmentProps={activeScene?.environmentProps} footLocks={activeFootLocks} onEditStart={beginCanvasEdit} onPoseChange={updateCanvasPose} onEditEnd={endStoryboardTransaction} />
+                <AnimationPreview frame={currentFrame} totalFrames={totalFrames} sceneIndex={activeSceneIndex} canvasRef={canvasRef} beats={activeScene?.beats ?? []} keyframes={activeRigKeyframes} showMotionPaths={showMotionPaths} editorActor={rigActor} directManipulation={activePanel === "rig" && directManipulation && !playing} showCollisions={showCollisions} showCombatZones={showCombatZones} selectedBeatId={selectedBeatId} onionSkin={onionSkin} smearFrames={smearFrames} characterProportions={characterProportions} cameraKeyframes={activeScene?.cameraKeyframes} environment={activeScene?.environment} environmentProps={activeScene?.environmentProps} drawingCels={activeScene?.drawingCels} characterLooks={characterLooks} characterStyleKeyframes={activeScene?.characterStyleKeyframes} environmentJoints={activeScene?.environmentJoints} footLocks={activeFootLocks} onEditStart={beginCanvasEdit} onPoseChange={updateCanvasPose} onEditEnd={endStoryboardTransaction} />
                 <div className="canvas-corner-label"><span>SCENE {String(activeSceneIndex + 1).padStart(2, "0")}</span><span>{formatTime(currentFrame)} / {formatTime(totalFrames)}</span></div>
               </div>
               <div className="transport-bar">
@@ -1671,35 +2019,39 @@ export function Studio() {
           </section>
 
           <aside className="right-column">
-            <div className="right-tabs">
-              <button className={activePanel === "director" ? "active" : ""} onClick={() => setActivePanel("director")}><WandSparkles size={14} /> AI Director</button>
-              <button className={activePanel === "characters" ? "active" : ""} onClick={() => setActivePanel("characters")}><Library size={14} /> Cast</button>
-              <button className={activePanel === "assets" ? "active" : ""} onClick={() => setActivePanel("assets")}><Layers3 size={14} /> Assets</button>
-              <button className={activePanel === "rig" ? "active" : ""} onClick={() => setActivePanel("rig")}><KeyRound size={14} /> Rig</button>
-              <button className={activePanel === "combat" ? "active" : ""} onClick={() => setActivePanel("combat")}><Crosshair size={14} /> Combat</button>
-              <button className={activePanel === "audio" ? "active" : ""} onClick={() => setActivePanel("audio")}><AudioLines size={14} /> Audio</button>
-              <button className={activePanel === "cloud" ? "active" : ""} onClick={() => setActivePanel("cloud")}><Cloud size={14} /> Cloud</button>
-            </div>
-
-            {activePanel === "cloud" && (
-              <div className="director-panel">
-                <CloudSyncPanel
-                  project={{ storyboard, projectName, idea, durationSeconds: storyboard.durationSeconds, intensity, model, speed, characterProportions }}
-                  onLoad={(saved) => {
-                    setStoryboardTracked(saved.storyboard);
-                    setProjectName(saved.projectName);
-                    setIdea(saved.idea);
-                    setDurationSeconds(saved.durationSeconds);
-                    setIntensity(saved.intensity);
-                    setModel(saved.model);
-                    setSpeed(saved.speed);
-                    setCharacterProportions(saved.characterProportions);
-                    setActiveSceneIndex(0);
-                    setCurrentFrame(0);
-                    setSelectedBeatId(saved.storyboard.scenes[0]?.beats[0]?.id ?? null);
-                    setNotice(`Loaded ${saved.projectName} from Cloud Sync.`);
-                  }}
-                />
+            {activePanel === "settings" && (
+              <div className="director-panel settings-panel">
+                <div className="panel-title-row"><div><div className="eyebrow">PERSONAL WORKSPACE</div><h2>Settings</h2></div><div className="ai-orb"><Settings2 size={17} /></div></div>
+                <p className="panel-description">Configure the AI connection for this browser. No account, shared access code or separate login is required.</p>
+                <section className="settings-card">
+                  <div className="settings-card-heading"><span className="settings-provider-mark">G</span><div><strong>Groq API</strong><small>{groqConfigured ? "Key available" : "Not connected"}</small></div><span className={`settings-status ${groqConfigured ? "ready" : "missing"}`}>{groqConfigured ? "READY" : "SETUP"}</span></div>
+                  <label className="field-label" htmlFor="groq-api-key">PERSONAL API KEY</label>
+                  <div className="api-key-input-row">
+                    <input id="groq-api-key" className="text-field" type={apiKeyVisible ? "text" : "password"} autoComplete="off" spellCheck={false} maxLength={512} value={groqApiKeyDraft} onChange={(event) => { setGroqApiKeyDraft(event.target.value); setApiKeyStatus(""); }} placeholder="gsk_…" />
+                    <button className="small-icon-button" type="button" title={apiKeyVisible ? "Hide API key" : "Show API key"} onClick={() => setApiKeyVisible((value) => !value)}>{apiKeyVisible ? <EyeOff size={15} /> : <Eye size={15} />}</button>
+                  </div>
+                  <div className="settings-actions">
+                    <button className="rig-action" type="button" onClick={() => void verifyGroqApiKey()} disabled={apiKeyBusy || !groqApiKeyDraft.trim()}>{apiKeyBusy ? <RefreshCw size={13} className="spin" /> : <Activity size={13} />}{apiKeyBusy ? "Checking…" : "Verify key"}</button>
+                    <button className="rig-action primary" type="button" onClick={saveGroqApiKey} disabled={apiKeyBusy}>{groqApiKeyDraft.trim() ? "Save key" : "Remove key"}</button>
+                  </div>
+                  {apiKeyStatus && <div className={`api-key-status ${/thành công|đã được lưu|đã xóa/i.test(apiKeyStatus) ? "success" : ""}`}>{apiKeyStatus}</div>}
+                  <p className="settings-help">Create a key at <a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Groq Console <ChevronRight size={12} /></a>.</p>
+                </section>
+                <div className="settings-security-note"><ShieldCheck size={16} /><div><strong>Local browser storage</strong><p>The key is saved in this browser's localStorage and sent to your own STICKFORGE server in an HTTPS request header. It is not included in project autosaves or exported .stickforge files. Anyone with access to this browser profile can inspect it; do not use a shared computer.</p></div></div>
+                <section className="settings-card">
+                  <div className="subsection-heading"><strong>OPTIONAL MEDIA PROVIDERS</strong><span className="muted-counter">ONLY WHEN NEEDED</span></div>
+                  <p className="settings-help">These keys are stored in this browser separately from your animation projects. They are sent only to the matching STICKFORGE API route.</p>
+                  <label className="field-label" htmlFor="openrouter-key">OPENROUTER · IMAGE / VISION</label>
+                  <input id="openrouter-key" className="text-field api-key-provider-input" type="password" autoComplete="off" spellCheck={false} maxLength={1024} value={mediaApiKeyDrafts.openRouter} onChange={(event) => setMediaApiKeyDrafts((current) => ({ ...current, openRouter: event.target.value }))} placeholder="sk-or-v1-…" />
+                  <label className="field-label" htmlFor="runway-key">RUNWAY · VIDEO GENERATION</label>
+                  <input id="runway-key" className="text-field api-key-provider-input" type="password" autoComplete="off" spellCheck={false} maxLength={1024} value={mediaApiKeyDrafts.runway} onChange={(event) => setMediaApiKeyDrafts((current) => ({ ...current, runway: event.target.value }))} placeholder="Runway API secret" />
+                  <label className="field-label" htmlFor="elevenlabs-key">ELEVENLABS · FOLEY</label>
+                  <input id="elevenlabs-key" className="text-field api-key-provider-input" type="password" autoComplete="off" spellCheck={false} maxLength={1024} value={mediaApiKeyDrafts.elevenLabs} onChange={(event) => setMediaApiKeyDrafts((current) => ({ ...current, elevenLabs: event.target.value }))} placeholder="ElevenLabs API key" />
+                  <div className="settings-actions"><button className="rig-action primary" type="button" onClick={saveMediaApiKeys}>Save media keys</button><button className="rig-action" type="button" onClick={() => { try { window.localStorage.removeItem(MEDIA_KEYS_STORAGE); setMediaApiKeyDrafts(EMPTY_MEDIA_API_KEYS); setMediaApiKeys(EMPTY_MEDIA_API_KEYS); setMediaKeyStatus("Đã xóa media API keys đã lưu."); } catch { setMediaKeyStatus("Không thể xóa media keys khỏi localStorage của trình duyệt."); } }}>Remove all media keys</button></div>
+                  {mediaKeyStatus && <div className={`api-key-status ${mediaKeyStatus.includes("đã được lưu") || mediaKeyStatus.includes("Đã xóa") ? "success" : ""}`}>{mediaKeyStatus}</div>}
+                  <p className="settings-help"><a href="https://openrouter.ai/keys" target="_blank" rel="noreferrer">OpenRouter keys</a> · <a href="https://dev.runwayml.com/" target="_blank" rel="noreferrer">Runway API</a> · <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noreferrer">ElevenLabs keys</a></p>
+                </section>
+                <button className="rig-action" type="button" onClick={() => setActivePanel("director")}>Back to AI Director</button>
               </div>
             )}
 
@@ -1749,16 +2101,25 @@ export function Studio() {
                   </div>
                   <label className="rig-slider"><span>Lens focal length</span><input type="range" min={500} max={1800} step={25} value={Math.round(evaluateCamera(activeScene.cameraKeyframes, currentFrame).focalLength)} onChange={(event) => setCameraAtPlayhead({ focalLength: Number(event.target.value) })} /><output>{Math.round(evaluateCamera(activeScene.cameraKeyframes, currentFrame).focalLength)} px</output></label>
                   <label className="rig-slider"><span>Camera roll</span><input type="range" min={-20} max={20} step={1} value={Math.round(evaluateCamera(activeScene.cameraKeyframes, currentFrame).roll)} onChange={(event) => setCameraAtPlayhead({ roll: Number(event.target.value) })} /><output>{Math.round(evaluateCamera(activeScene.cameraKeyframes, currentFrame).roll)}°</output></label>
-                  <div className="field-row"><button className="rig-action" onClick={() => updateCameraAtPlayhead({})}>Add / update keyframe</button><button className="rig-action" onClick={resetSceneCamera}>Reset camera</button></div>
+                  <div className="field-row"><button className="rig-action" onClick={() => updateCameraAtPlayhead({})}>Add / update keyframe</button><button className="rig-action primary" onClick={applyAutoCinematicCamera}>Auto cinematic coverage</button><button className="rig-action" onClick={resetSceneCamera}>Reset camera</button></div>
+                  <div className="panel-separator" />
+                  <div className="subsection-heading"><strong>ENVIRONMENT PHYSICS JOINTS</strong><span className="muted-counter">{(activeScene.environmentJoints ?? []).length}/24</span></div>
+                  {(activeScene.environmentJoints ?? []).map((joint) => <div className="field-row" key={joint.id}>
+                    <div className="field-group"><label className="field-label">JOINT TYPE</label><select className="select-field" value={joint.type} onChange={(event) => { const props = activeScene.environmentProps ?? []; setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => index !== activeSceneIndex ? scene : { ...scene, environmentJoints: (scene.environmentJoints ?? []).map((item) => item.id === joint.id ? reconfigureEnvironmentJoint(item, props, { type: event.target.value as EnvironmentJointType }) : item) }) })); }}><option value="distance">DISTANCE</option><option value="revolute">HINGE / REVOLUTE</option><option value="weld">WELD</option><option value="spring">SPRING</option></select></div>
+                    <div className="field-group"><label className="field-label">BODY A</label><select className="select-field" value={joint.bodyA} onChange={(event) => { const props = activeScene.environmentProps ?? []; setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => index !== activeSceneIndex ? scene : { ...scene, environmentJoints: (scene.environmentJoints ?? []).map((item) => item.id === joint.id ? reconfigureEnvironmentJoint(item, props, { bodyA: event.target.value }) : item) }) })); }}>{(activeScene.environmentProps ?? []).filter((prop) => prop.id !== joint.bodyB).map((prop) => <option key={prop.id} value={prop.id}>{prop.label || prop.id}</option>)}</select></div>
+                    <div className="field-group"><label className="field-label">BODY B</label><select className="select-field" value={joint.bodyB} onChange={(event) => { const props = activeScene.environmentProps ?? []; setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => index !== activeSceneIndex ? scene : { ...scene, environmentJoints: (scene.environmentJoints ?? []).map((item) => item.id === joint.id ? reconfigureEnvironmentJoint(item, props, { bodyB: event.target.value }) : item) }) })); }}>{(activeScene.environmentProps ?? []).filter((prop) => prop.id !== joint.bodyA).map((prop) => <option key={prop.id} value={prop.id}>{prop.label || prop.id}</option>)}</select></div>
+                    <button className="small-icon-button" title="Delete physics joint" onClick={() => setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => index !== activeSceneIndex ? scene : { ...scene, environmentJoints: (scene.environmentJoints ?? []).filter((item) => item.id !== joint.id) }) }))}><Trash2 size={14}/></button>
+                  </div>)}
+                  <button className="rig-action" disabled={(activeScene.environmentProps ?? []).length < 2 || (activeScene.environmentJoints ?? []).length >= 24} onClick={() => { const props = activeScene.environmentProps ?? []; if (props.length < 2) return; const id = globalThis.crypto?.randomUUID?.() ?? `joint-${Date.now()}`; const joint = createEnvironmentJoint(id, "distance", props[0], props[1]); setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => index !== activeSceneIndex ? scene : { ...scene, environmentJoints: [...(scene.environmentJoints ?? []), joint] }) })); }}>+ Add physics joint</button>
+                  <small className="skill-pack-note">Distance and spring constrain anchor spacing; hinge aligns two anchors; weld also constrains relative rotation. Physics uses deterministic 2D constraints.</small>
                   <small className="skill-pack-note">Move describes the transition into the selected keyframe. Positive roll rotates clockwise; negative roll rotates counterclockwise. Yaw/pitch use a perspective pinhole camera over the 2.5D animation stage; the characters remain 2D rigs.</small>
                 </div>}
-                {accessCodeRequired && <><label className="field-label" htmlFor="access-code">STUDIO ACCESS CODE</label><input id="access-code" className="text-field" type="password" autoComplete="off" maxLength={512} value={accessCode} onChange={(event) => setAccessCode(event.target.value)} placeholder="Enter your private access code" /><div className="model-hint">Shared code required by this deployment. It is kept in memory only.</div></>}
                 {error && <div className="alert error-alert"><CircleHelp size={15} /><span>{error}</span></div>}
                 {notice && <div className="alert success-alert"><Check size={15} /><span>{notice}</span></div>}
                 <button className="generate-button" onClick={generateStoryboard} disabled={generating || !idea.trim()}>
                   {generating ? <><RefreshCw size={16} className="spin" /> Directing your fight…</> : <><Sparkles size={16} /> Generate storyboard <span>↗</span></>}
                 </button>
-                <div className="director-footnote"><ShieldCheck size={13} /> API key stays on the server. Never exposed to the browser.</div>
+                <div className="director-footnote"><ShieldCheck size={13} /> API key is sent only to your own STICKFORGE server over HTTPS.</div>
                 <div className="ai-review-actions">
                   <button className="rig-action" onClick={() => void reviewActiveScene()} disabled={reviewBusy || generating || !activeScene}>{reviewBusy ? <RefreshCw size={13} className="spin" /> : <ShieldCheck size={13} />} {reviewBusy ? "Reviewing scene…" : "AI review · 4 passes"}</button>
                   <button className="rig-action" onClick={runEngineQualityCheck} disabled={generating || !activeScene}><Activity size={13}/> Engine QA</button>
@@ -1787,7 +2148,7 @@ export function Studio() {
                   <label className="field-label" htmlFor="beat-effect">EFFECT</label>
                   <input id="beat-effect" className="text-field compact" value={selectedBeat.effect} onChange={(event) => updateBeat(selectedBeat.id, { effect: event.target.value })} />
                   <div className="field-row">
-                    <div className="field-group"><label className="field-label" htmlFor="beat-environment-action">PROP ACTION</label><select id="beat-environment-action" className="select-field" value={selectedBeat.environmentAction ?? "none"} onChange={(event) => updateBeat(selectedBeat.id, { environmentAction: event.target.value as AnimationBeat["environmentAction"] })}>{["none", "break", "build", "activate", "push", "throw", "bounce", "interact"].map((value) => <option key={value} value={value}>{value.toUpperCase()}</option>)}</select></div>
+                    <div className="field-group"><label className="field-label" htmlFor="beat-environment-action">PROP ACTION</label><select id="beat-environment-action" className="select-field" value={selectedBeat.environmentAction ?? "none"} onChange={(event) => updateBeat(selectedBeat.id, { environmentAction: event.target.value as AnimationBeat["environmentAction"] })}>{["none", "break", "fracture", "build", "activate", "push", "throw", "bounce", "interact"].map((value) => <option key={value} value={value}>{value.toUpperCase()}</option>)}</select></div>
                     <div className="field-group"><label className="field-label" htmlFor="beat-environment-target">PROP TARGET</label><select id="beat-environment-target" className="select-field" value={selectedBeat.environmentTargetId ?? "none"} onChange={(event) => updateBeat(selectedBeat.id, { environmentTargetId: event.target.value })}><option value="none">NONE</option>{(activeScene?.environmentProps ?? []).map((prop) => <option key={prop.id} value={prop.id}>{prop.label || prop.id}</option>)}</select></div>
                   </div>
                   <div className="field-row">
@@ -1821,6 +2182,25 @@ export function Studio() {
                 <div className="rig-slider-list">
                   {([{ key: "headScale", label: "Head size" }, { key: "torsoScale", label: "Torso length" }, { key: "armScale", label: "Arm length" }, { key: "legScale", label: "Leg length" }, { key: "limbScale", label: "Limb thickness" }] as const).map(({ key, label }) => <label className="rig-slider" key={key}><span>{label}</span><input type="range" min={0.65} max={1.45} step={0.01} value={characterProportions[rigActor][key]} onChange={(event) => updateCharacterProportion(rigActor, key, Number(event.target.value))} /><output>{Math.round(characterProportions[rigActor][key] * 100)}%</output></label>)}
                 </div>
+                <div className="panel-separator" />
+                <div className="subsection-heading"><strong>VISUAL IDENTITY</strong><span className="muted-counter">Saved in project</span></div>
+                <div className="field-row">
+                  <label className="field-group"><span className="field-label">ACCENT COLOR</span><input className="text-field compact" type="color" value={characterLooks[rigActor].accentColor} onChange={(event) => updateCharacterLook(rigActor, { accentColor: event.target.value.toUpperCase() })} /></label>
+                  <label className="field-group"><span className="field-label">FACE DESIGN</span><select className="select-field" value={characterLooks[rigActor].faceStyle} onChange={(event) => updateCharacterLook(rigActor, { faceStyle: event.target.value as CharacterLookSet[CharacterId]["faceStyle"] })}><option value="none">Minimal / blank</option><option value="eyes">Expressive eyes</option><option value="visor">Energy visor</option><option value="angry">Angry expression</option></select></label>
+                </div>
+                <label className="field-group"><span className="field-label">HAND DESIGN</span><select className="select-field" value={characterLooks[rigActor].handStyle} onChange={(event) => updateCharacterLook(rigActor, { handStyle: event.target.value as CharacterLookSet[CharacterId]["handStyle"] })}><option value="fist">Combat fist</option><option value="open">Open hand</option><option value="blade">Blade hand</option><option value="energy">Energy palm</option></select></label>
+                <div className="panel-separator" />
+                <div className="subsection-heading"><strong>ACTING KEYS</strong><span className="muted-counter">Frame {currentFrame}</span></div>
+                <p className="panel-description">Đặt biểu cảm và cử chỉ tay theo từng frame. Key được giữ cho đến key tiếp theo, phù hợp với nhịp chiến đấu và reaction.</p>
+                <div className="field-row">
+                  <label className="field-group"><span className="field-label">FACE EXPRESSION</span><select className="select-field" value={activeCharacterStyle.faceStyle} onChange={(event) => updateCharacterStyleKeyframe(rigActor, { faceStyle: event.target.value as CharacterStyleKeyframe["faceStyle"] })}><option value="none">Neutral / hidden</option><option value="eyes">Focused eyes</option><option value="visor">Energy visor</option><option value="angry">Angry</option></select></label>
+                  <label className="field-group"><span className="field-label">HAND GESTURE</span><select className="select-field" value={activeCharacterStyle.handStyle} onChange={(event) => updateCharacterStyleKeyframe(rigActor, { handStyle: event.target.value as CharacterStyleKeyframe["handStyle"] })}><option value="fist">Fist</option><option value="open">Open</option><option value="blade">Blade</option><option value="energy">Energy palm</option></select></label>
+                </div>
+                <div className="field-row"><span className="muted-counter">{hasCharacterStyleKeyAtFrame ? "Acting key exists at this frame" : "Using held character style"}</span><button className="rig-action" onClick={() => clearCharacterStyleKeyframe(rigActor)} disabled={!hasCharacterStyleKeyAtFrame}>Clear acting key</button></div>
+                <div className="panel-separator" />
+                <div className="subsection-heading"><strong>FRAME-BY-FRAME VECTOR DRAWING</strong><span className="muted-counter">Frame {currentFrame}</span></div>
+                <p className="panel-description">Vẽ smear, weapon trail, biểu cảm hoặc chi tiết tùy chỉnh theo từng frame. Nét vẽ được lưu cùng scene và xuất ra video.</p>
+                <FrameDrawingEditor actor={rigActor} frame={currentFrame} strokes={resolveDrawingStrokesAtFrame(activeScene?.drawingCels, rigActor, currentFrame)} rasterDataUrl={resolveRasterDrawingDataAtFrame(activeScene?.drawingCels, rigActor, currentFrame)} rasterLayers={resolveRasterLayersAtFrame(activeScene?.drawingCels, rigActor, currentFrame)} accentColor={characterLooks[rigActor].accentColor} onChange={(strokes) => updateFrameDrawing(rigActor, strokes)} onRasterChange={(dataUrl) => updateFrameRasterDrawing(rigActor, dataUrl)} onRasterLayersChange={(layers) => updateFrameRasterLayers(rigActor, layers)} onEditStart={beginStoryboardTransaction} onEditEnd={endStoryboardTransaction} />
                 <div className="panel-separator" />
                 <div className="subsection-heading"><strong>Character rules</strong><ShieldCheck size={15} className="green-icon" /></div>
                 <ul className="rule-list"><li>Keep the same head and limb proportions in every scene.</li><li>VECTOR always uses cyan accents and speed-based movement.</li><li>RAZE always uses red-orange accents and heavy momentum.</li><li>Never swap colors, silhouettes or character identities.</li></ul>
@@ -1889,8 +2269,11 @@ export function Studio() {
                   onMasterVolumeChange={setMasterSfxVolume}
                   musicTrackName={musicTrack?.name ?? ""}
                   dialogueTrackName={dialogueTrack?.name ?? ""}
-                  foleyTracks={foleyTracks.map((track: ImportedAudioAsset) => ({ id: track.id ?? track.name, name: track.name, volume: track.volume, startFrame: track.startFrame }))}
+                  foleyTracks={foleyTracks.filter((track) => track.sceneId === activeScene?.id).map((track) => ({ id: track.id, name: track.name, volume: track.volume, startFrame: track.startFrame }))}
+                  foleyTrackCount={foleyTracks.length}
+                  unassignedFoleyTracks={foleyTracks.filter((track) => getUnassignedAudioTrackIds(storyboard.scenes, [track]).length > 0).map((track) => ({ id: track.id, name: track.name }))}
                   onRemoveFoleyTrack={removeFoleyTrack}
+                  onAssignFoleyTrack={assignFoleyTrackToActiveScene}
                   onFoleyVolumeChange={updateFoleyTrackVolume}
                   musicVolume={musicTrack?.volume ?? 0.42}
                   dialogueVolume={dialogueTrack?.volume ?? 0.85}
@@ -1914,9 +2297,9 @@ export function Studio() {
             {activePanel === "assets" && (
               <div className="director-panel">
                 <div className="panel-title-row"><div><div className="eyebrow">PRODUCTION LIBRARY</div><h2>Assets & effects</h2></div><div className="ai-orb"><Layers3 size={17} /></div></div>
-                <p className="panel-description">Generate concept images, AI video clips and Foley directly. Review actual rendered frames with a vision model. Provider API keys stay server-side.</p>
+                <p className="panel-description">Generate concept images, AI video clips and Foley directly. Review actual rendered frames with a vision model. Provider keys are stored locally in this browser and sent only in request headers.</p>
                 <MediaGenerationPanel
-                  accessCode={accessCode}
+                  mediaApiKeys={mediaApiKeys}
                   sceneContext={activeScene ? `Scene: ${activeScene.title}. ${activeScene.summary}. Environment: ${activeScene.environment ?? "training-arena"}. Visible environment props: ${(activeScene.environmentProps ?? []).map((prop) => `${prop.type} ${prop.label}`).join(", ") || "none"}. Main actions: ${activeScene.beats.slice(0, 8).map((beat) => beat.action).join("; ")}. Character canon: VECTOR black with cyan core; RAZE black with red-orange core.` : ""}
                   foleyContext={selectedBeat ? `Action: ${selectedBeat.action}. Move: ${selectedBeat.move}. Target: ${selectedBeat.target}. Impact intensity: ${selectedBeat.impact}/5. Sound cue: ${normalizeBeatMetadata(selectedBeat).sound}. Scene: ${activeScene?.title ?? ""}.` : `Scene: ${activeScene?.title ?? ""}. ${activeScene?.summary ?? ""}`}
                   visionBusy={visionBusy}

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { readBoundedResponseJson } from "@/lib/bounded-response";
 import { authorizeMediaProvider, readMediaJson, safeProviderError } from "@/lib/media-server";
 
 export const runtime = "nodejs";
@@ -7,7 +8,7 @@ export const maxDuration = 60;
 
 const schema = z.object({
   mode: z.enum(["text", "image"]).default("image"),
-  prompt: z.string().trim().min(8).max(2000),
+  prompt: z.string().trim().min(8).max(1000),
   imageDataUrl: z.string().max(3_500_000).optional(),
   duration: z.union([z.literal(5), z.literal(10)]).default(5),
   ratio: z.enum(["1280:720", "720:1280", "960:960"]).default("1280:720"),
@@ -38,7 +39,8 @@ export async function POST(request: Request) {
       cache: "no-store",
       signal: AbortSignal.timeout(45_000)
     });
-    const data: unknown = await response.json().catch(() => null);
+    const boundedPayload = await readBoundedResponseJson(response, 128 * 1024);
+    const data = boundedPayload.ok ? boundedPayload.value : null;
     if (!response.ok) return NextResponse.json({ error: safeProviderError(data, `Runway rejected the video request (${response.status}).`) }, { status: response.status === 429 ? 429 : 502, headers: { "Cache-Control": "no-store" } });
     const taskId = data && typeof data === "object" ? (data as { id?: unknown }).id : undefined;
     if (typeof taskId !== "string" || !/^[0-9a-f-]{36}$/i.test(taskId)) return NextResponse.json({ error: "Runway returned an invalid task identifier." }, { status: 502, headers: { "Cache-Control": "no-store" } });

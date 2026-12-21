@@ -28,7 +28,7 @@ const environmentPropSchema = z.object({
   x: z.number().min(-100).max(1060), y: z.number().min(-100).max(600), width: z.number().min(16).max(360), height: z.number().min(12).max(260),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/), label: z.string().max(32)
 });
-const environmentActionSchema = z.enum(["none", "break", "build", "activate", "push", "throw", "bounce", "interact"]);
+const environmentActionSchema = z.enum(["none", "break", "fracture", "build", "activate", "push", "throw", "bounce", "interact"]);
 const combatZonesSchema = z.object({
   enabled: z.boolean(),
   hitRadius: z.number().min(6).max(80),
@@ -86,7 +86,7 @@ export const regeneratedSceneSchema = z.object({
   title: z.string().trim().min(1).max(80),
   summary: z.string().trim().min(1).max(300),
   environment: z.enum(["training-arena", "desktop-world", "voxel-world", "neon-city", "industrial", "abstract-space"]),
-  environmentProps: z.array(environmentPropSchema).max(8),
+  environmentProps: z.array(environmentPropSchema).min(2).max(8),
   cameraKeyframes: z.array(cameraKeyframeSchema).min(2).max(8),
   beats: z.array(z.object({
     startFrame: z.number().int().min(0), endFrame: z.number().int().min(1),
@@ -102,7 +102,7 @@ export const regeneratedSceneSchema = z.object({
     sound: z.enum(["none", "whoosh", "punch", "kick", "block", "energy", "explosion", "footstep"]).default("none"),
     environmentAction: environmentActionSchema.default("none"), environmentTargetId: z.string().max(64).default("none"),
     actorPose: poseSchema, targetPose: poseSchema
-  })).min(2).max(6)
+  })).min(2).max(7)
 });
 
 

@@ -1,6 +1,6 @@
 import type { AnimationBeat, AnimationScene, CharacterId } from "@/lib/types";
 import { normalizeBeatMetadata } from "@/lib/beat-metadata";
-import { compileBeatsToKeyframes, evaluateRigPose } from "@/lib/rig-engine";
+import { compileBeatsToKeyframes, evaluateRigPose, RIG_JOINTS } from "@/lib/rig-engine";
 import { detectCombatContact } from "@/lib/combat-engine";
 import { getRigGeometry } from "@/lib/rig-geometry";
 import { cameraWorldToScreen3D, evaluateCamera } from "@/lib/camera";
@@ -22,7 +22,13 @@ export interface SceneQualityReport {
 }
 
 const severityPenalty = { critical: 24, major: 12, minor: 5, info: 1 } as const;
-const attackLike = (beat: AnimationBeat) => beat.actionType === "attack" || beat.actionType === "clash" || /\b(punch|kick|strike|slash|hit|smash|blast|attack)\b/i.test(`${beat.action} ${beat.move}`);
+const attackLike = (beat: AnimationBeat) => {
+  // Explicit semantic metadata is authoritative. Text fallback exists only for
+  // legacy beats; otherwise a defensive move named "duck under the counter-kick"
+  // is incorrectly audited as an attack simply because its description says kick.
+  if (beat.actionType) return beat.actionType === "attack" || beat.actionType === "clash";
+  return /\b(punch|kick|strike|slash|hit|smash|blast|attack)\b/i.test(`${beat.action} ${beat.move}`);
+};
 const opposingActor = (actor: CharacterId): CharacterId => actor === "vector" ? "raze" : "vector";
 const intentionalMiss = (beat: AnimationBeat) => /\b(miss(?:es|ed)?|whiff|no contact|out of range|empty space|air punch)\b/i.test(`${beat.action} ${beat.move} ${beat.target}`);
 
@@ -41,6 +47,53 @@ export function analyzeSceneQuality(scene: AnimationScene): SceneQualityReport {
   let total = 0;
   const addIssue = (issue: SceneQualityIssue) => issues.push(issue);
   const check = (condition: boolean, issue?: SceneQualityIssue) => { total += 1; if (condition) passed += 1; else if (issue) addIssue(issue); };
+
+  // Structural beat checks alone miss discontinuities introduced by the keyframe
+  // compiler, manual rig edits, foot-lock IK or a scene import. Sample the rendered
+  // rig at every frame and report one actionable issue per affected actor.
+  // These are conservative continuity limits, not a perceptual animation score.
+  const temporalLimits = { rootX: 60, rootY: 52, jointDegrees: 100 };
+  const temporalFrameCount = Number.isInteger(scene.durationFrames)
+    ? Math.max(1, Math.min(1440, scene.durationFrames))
+    : 1;
+  for (const actor of ["vector", "raze"] as const) {
+    let maxRootXStep = 0;
+    let maxRootYStep = 0;
+    let maxJointStep = 0;
+    let rootXFrame = 0;
+    let rootYFrame = 0;
+    let jointFrame = 0;
+    for (let frame = 1; frame < temporalFrameCount; frame += 1) {
+      const previous = evaluateRigPose(compiledKeyframes, actor, frame - 1);
+      const current = evaluateRigPose(compiledKeyframes, actor, frame);
+      const rootXStep = Math.abs(current.rootX - previous.rootX);
+      const rootYStep = Math.abs(current.rootY - previous.rootY);
+      let jointStep = 0;
+      for (const joint of RIG_JOINTS) {
+        if (joint.unit !== "deg") continue;
+        const difference = current[joint.key] - previous[joint.key];
+        const shortest = Math.abs(((difference + 540) % 360) - 180);
+        jointStep = Math.max(jointStep, shortest);
+      }
+      if (rootXStep > maxRootXStep) { maxRootXStep = rootXStep; rootXFrame = frame; }
+      if (rootYStep > maxRootYStep) { maxRootYStep = rootYStep; rootYFrame = frame; }
+      if (jointStep > maxJointStep) { maxJointStep = jointStep; jointFrame = frame; }
+    }
+    const temporallyContinuous = maxRootXStep <= temporalLimits.rootX
+      && maxRootYStep <= temporalLimits.rootY
+      && maxJointStep <= temporalLimits.jointDegrees;
+    const worstFrame = maxRootXStep / temporalLimits.rootX >= Math.max(maxRootYStep / temporalLimits.rootY, maxJointStep / temporalLimits.jointDegrees)
+      ? rootXFrame
+      : maxRootYStep / temporalLimits.rootY >= maxJointStep / temporalLimits.jointDegrees ? rootYFrame : jointFrame;
+    const actorBeat = beats.find((beat) => beat.actor === actor && beat.startFrame <= worstFrame && beat.endFrame >= worstFrame);
+    check(temporallyContinuous, !temporallyContinuous ? {
+      severity: "major",
+      beatId: actorBeat?.id ?? `${actor}-temporal-continuity`,
+      category: "continuity",
+      problem: `${actor.toUpperCase()} has a frame-to-frame discontinuity (max X ${maxRootXStep.toFixed(1)} px at frame ${rootXFrame}, Y ${maxRootYStep.toFixed(1)} px at frame ${rootYFrame}, joint ${maxJointStep.toFixed(1)}° at frame ${jointFrame}).`,
+      recommendation: "Add intermediate breakdown poses, smooth the IK/foot-lock transition, or reduce the one-frame root/joint change. Preserve deliberate fast dashes with a visible path rather than a teleport."
+    } : undefined);
+  }
 
   if (scene.cameraKeyframes === undefined && scene.durationFrames >= 72) {
     check(false, { severity: "minor", beatId: "camera", category: "camera", problem: "The scene has no authored camera timeline; the entire action will use default framing.", recommendation: "Add an establishing shot, motivated action coverage and a close insert for important impacts. Keep the fighters large enough to read without cropping the contact." });
@@ -150,14 +203,18 @@ export function analyzeSceneQuality(scene: AnimationScene): SceneQualityReport {
       }
     }
 
-    const movementText = `${beat.action} ${beat.move} ${beat.target}`.toLowerCase();
-    const isApproachOrRetreat = beat.actor !== "both"
-      && /\b(approach|advance|close distance|move in|retreat|withdraw|back away|fall back)\b/.test(movementText);
+    // Only classify the actor's own locomotion as approach/retreat. Descriptive
+    // outcome phrases such as "backhand forces the opponent to retreat" are not
+    // movement instructions for the attacker.
+    const movementText = `${beat.action} ${beat.move}`.toLowerCase();
+    const hasExplicitMovementType = beat.actionType === "movement" || beat.actionType === undefined;
+    const isApproachOrRetreat = beat.actor !== "both" && hasExplicitMovementType
+      && /\b(approach|advance|close distance|move in|retreat|withdraw|back away|fall back|step in|step back)\b/.test(movementText);
     if (isApproachOrRetreat) {
       const actor = beat.actor as CharacterId;
       const startPose = evaluateRigPose(compiledKeyframes, actor, beat.startFrame);
       const endPose = evaluateRigPose(compiledKeyframes, actor, Math.max(beat.startFrame, Math.min(beat.endFrame - 1, scene.durationFrames - 1)));
-      const retreat = /\b(retreat|withdraw|back away|fall back)\b/.test(movementText);
+      const retreat = /\b(retreat|withdraw|back away|fall back|step back)\b/.test(movementText);
       const facing = startPose.facing ?? (actor === "vector" ? 1 : -1);
       const expectedDirection = retreat ? -facing : facing;
       const displacement = endPose.rootX - startPose.rootX;

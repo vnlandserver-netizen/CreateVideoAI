@@ -1,5 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
-import { isAccessCodeConfigured } from "@/lib/security";
+import { isMediaApiKeyConfigured } from "@/lib/security";
 
 export type MediaAuthorization = { ok: true; apiKey: string } | { ok: false; status: number; error: string };
 export type MediaProviderEnv = "OPENROUTER_API_KEY" | "RUNWAYML_API_SECRET" | "ELEVENLABS_API_KEY";
@@ -10,26 +9,23 @@ export function openRouterImageModelSupportsBackground(model: string): boolean {
   return model === DEFAULT_OPENROUTER_IMAGE_MODEL;
 }
 
-export function isMediaCredentialConfigured(value: string | undefined): value is string {
-  const key = value?.trim();
-  return Boolean(key && !/(?:^|[_-])(?:replace|your|example|placeholder|todo|demo)(?:[_-]|$)/i.test(key));
-}
+export const isMediaCredentialConfigured = isMediaApiKeyConfigured;
+
+const MEDIA_KEY_HEADERS: Record<MediaProviderEnv, string> = {
+  OPENROUTER_API_KEY: "x-openrouter-api-key",
+  RUNWAYML_API_SECRET: "x-runway-api-key",
+  ELEVENLABS_API_KEY: "x-elevenlabs-api-key"
+};
 
 export function authorizeMediaProvider(request: Request, envName: MediaProviderEnv, provider: string): MediaAuthorization {
-  const expected = process.env.STICKFORGE_ACCESS_CODE;
-  if (process.env.NODE_ENV === "production" && !isAccessCodeConfigured(expected)) {
-    return { ok: false, status: 503, error: "Studio security is not configured. Set STICKFORGE_ACCESS_CODE before using media generation." };
-  }
-  if (isAccessCodeConfigured(expected)) {
-    const provided = request.headers.get("x-studio-access-code") ?? "";
-    if (provided.length > 512) return { ok: false, status: 401, error: "Studio access code is missing or incorrect." };
-    const a = Buffer.from(expected, "utf8");
-    const b = Buffer.from(provided, "utf8");
-    if (a.length !== b.length || !timingSafeEqual(a, b)) return { ok: false, status: 401, error: "Studio access code is missing or incorrect." };
-  }
-  const apiKey = process.env[envName]?.trim();
+  // Keys must come from the current browser's Settings. Do not fall back to a
+  // billable server environment key on a public deployment: that would let any
+  // anonymous visitor consume the owner's provider quota.
+  const provided = request.headers.get(MEDIA_KEY_HEADERS[envName])?.trim();
+  if (provided && provided.length > 1024) return { ok: false, status: 400, error: `${provider} API key header is too large.` };
+  const apiKey = provided;
   if (!isMediaCredentialConfigured(apiKey)) {
-    return { ok: false, status: 503, error: `${provider} is not configured. Add ${envName} to the server environment.` };
+    return { ok: false, status: 401, error: `${provider} API key is missing. Add it in Settings.` };
   }
   return { ok: true, apiKey };
 }
@@ -38,7 +34,10 @@ export async function readMediaJson(request: Request, maxBytes: number): Promise
   const contentType = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
   if (contentType !== "application/json") return { ok: false, status: 415, error: "Content-Type must be application/json." };
   const declaredLength = Number(request.headers.get("content-length") ?? 0);
-  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) return { ok: false, status: 413, error: "Request body is too large." };
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    await request.body?.cancel("Request body is too large.").catch(() => undefined);
+    return { ok: false, status: 413, error: "Request body is too large." };
+  }
   if (!request.body) return { ok: false, status: 400, error: "Request body is required." };
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -49,12 +48,13 @@ export async function readMediaJson(request: Request, maxBytes: number): Promise
       if (done) break;
       total += value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel();
+        await reader.cancel("Request body is too large.").catch(() => undefined);
         return { ok: false, status: 413, error: "Request body is too large." };
       }
       chunks.push(value);
     }
   } catch {
+    await reader.cancel().catch(() => undefined);
     return { ok: false, status: 400, error: "Unable to read request body." };
   }
   const bytes = new Uint8Array(total);
@@ -79,7 +79,7 @@ export function imageAspectRatio(size: "1024x1024" | "1024x1536" | "1536x1024"):
   return size === "1024x1536" ? "2:3" : "3:2";
 }
 
-export function configuredOpenRouterModel(envName: "OPENROUTER_IMAGE_MODEL" | "OPENROUTER_VISION_MODEL", fallback: string): string {
-  const value = process.env[envName]?.trim();
+export function configuredOpenRouterModel(modelSetting: "OPENROUTER_IMAGE_MODEL" | "OPENROUTER_VISION_MODEL", fallback: string): string {
+  const value = process.env[modelSetting]?.trim();
   return value && /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._:-]*$/i.test(value) ? value : fallback;
 }

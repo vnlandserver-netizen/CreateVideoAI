@@ -32,18 +32,36 @@ export function classifyCombatStyle(beat: AnimationBeat): CombatStyle {
 }
 
 export function classifyMotionFamily(beat: AnimationBeat): MotionFamily {
-  const text = `${beat.action} ${beat.move} ${beat.target} ${beat.effect}`.toLowerCase();
-  if (/projectile|projectiles|fireball|energy beam|laser|bolt|blast wave|shoot|ranged/.test(text)) return "ranged";
-  if (beat.actionType === "defense" || /\b(block|guard|parry|deflect|shield)\b/.test(text)) return "defense";
-  if (beat.actionType === "environment" || beat.environmentAction && beat.environmentAction !== "none") return "environment";
-  if (beat.actionType === "clash" || beat.actor === "both") return "clash";
-  if (beat.actionType === "reaction" || /\b(recoil|knockback|launch|stagger|recover|land)\b/.test(text)) return "reaction";
-  if (/\b(kick|sweep|knee|stomp|roundhouse|axe kick)\b/.test(text) || beat.trajectory === "sweep") return "kick";
-  if (beat.trajectory === "jump" || beat.trajectory === "fall" || /\b(jump|airborne|leap|takeoff)\b/.test(text)) return "jump";
-  if (beat.trajectory === "dash" || /\b(dash|rush|burst|charge|overdrive|lunge|sprint)\b/.test(text)) return "dash";
-  if (/\b(dodge|evade|duck|slide|slip|roll|backstep)\b/.test(text) || beat.trajectory === "backstep") return "dodge";
-  if (beat.actionType === "stance" || /\b(stance|ready|reset|hold|wait|idle|measure)\b/.test(text)) return "stance";
-  if (beat.actionType === "movement" || /\b(approach|retreat|advance|withdraw|back away|close distance|walk|run|sprint|strafe|sidestep|circle|footwork)\b/.test(text)) return "locomotion";
+  const actionMove = `${beat.action} ${beat.move}`.toLowerCase();
+  const fullText = `${actionMove} ${beat.target} ${beat.effect}`.toLowerCase();
+  const isEvasion = /\b(dodge|evade|duck|slide|slip|roll|backstep)\b/.test(actionMove)
+    || beat.trajectory === "backstep";
+
+  // Explicit action type and trajectory are authoritative. The previous
+  // text-first ordering classified "duck under the counter-kick" as a kick,
+  // and could turn movement descriptions containing attack words into attacks.
+  if (beat.actionType === "defense") return isEvasion ? "dodge" : "defense";
+  if (beat.actionType === "movement") {
+    if (beat.trajectory === "dash") return "dash";
+    if (beat.trajectory === "jump" || beat.trajectory === "fall") return "jump";
+    if (isEvasion) return "dodge";
+    return "locomotion";
+  }
+  // An explicitly authored attack remains a combat action even when its strike
+  // also breaks/pushes a prop (for example, a wall-run kick through a pillar).
+  // Only environment beats, or legacy beats without an action type, are routed
+  // through the prop-interaction pose family.
+  if (beat.actionType === "environment" || (!beat.actionType && beat.environmentAction && beat.environmentAction !== "none")) return "environment";
+  if (beat.actionType === "clash" || (beat.actor === "both" && /\b(clash|collision|collide|exchange|trade blows|simultaneous impact)\b/.test(fullText))) return "clash";
+  if (beat.actionType === "reaction") return "reaction";
+  if (beat.actionType === "stance") return "stance";
+
+  if (/\b(projectile|projectiles|fireball|energy beam|laser|bolt|blast wave|shoot|ranged)\b/.test(fullText)) return "ranged";
+  if (/\b(kick|sweep|knee|stomp|roundhouse|axe kick)\b/.test(actionMove) || beat.trajectory === "sweep") return "kick";
+  if (beat.trajectory === "jump" || beat.trajectory === "fall" || /\b(jump|airborne|leap|takeoff)\b/.test(actionMove)) return "jump";
+  if (beat.trajectory === "dash" || /\b(dash|rush|burst|charge|overdrive|lunge|sprint)\b/.test(actionMove)) return "dash";
+  if (isEvasion) return "dodge";
+  if (beat.actionType === "attack" || beat.actionType === undefined) return "punch";
   return "punch";
 }
 
@@ -56,7 +74,15 @@ export function createMotionPhaseFrames(startFrame: number, endFrame: number, co
   const end = Math.max(start, Math.round(endFrame));
   const span = end - start;
   const contact = clamp(Number.isFinite(contactRatio) ? contactRatio : 0.66, 0.38, 0.82);
-  const ratios = [0, 0.16, Math.min(0.46, contact - 0.12), contact, 0.84, 1];
+  // Keep enough frames for recovery. A fixed 84% follow-through left only 2–3
+  // frames for a defensive reset in short beats, causing the final limbs to snap
+  // back into guard. Start follow-through just after contact and reserve ~22–28%
+  // of the beat for a readable settle.
+  const followThrough = Math.min(0.78, Math.max(0.72, contact + 0.12));
+  // Keep anticipation compact enough that short beats retain their travel
+  // budget. Stretching this phase globally shifted dash/root motion too early
+  // and produced larger frame-to-frame position jumps in later scenes.
+  const ratios = [0, 0.2, Math.min(0.42, contact - 0.14), contact, followThrough, 1];
   const offsets = ratios.map((ratio) => Math.round(ratio * span));
   offsets[0] = 0;
   offsets[offsets.length - 1] = span;
@@ -140,7 +166,7 @@ export function createAnticipationPose(actor: CharacterId, beat: AnimationBeat, 
     pose[frontLeg] = -48;
     pose[frontShin] = 76;
     pose[rearLeg] = 62;
-  } else if (family === "defense" || family === "dodge" || family === "reaction") {
+  } else if (family === "defense" || family === "dodge") {
     pose[upper] = 72;
     pose[forearm] = 100;
     pose[rearUpper] = -72;
@@ -149,6 +175,31 @@ export function createAnticipationPose(actor: CharacterId, beat: AnimationBeat, 
       pose.rootRotation = clamp(current.rootRotation - facing * 10, -65, 65);
       pose.torsoRotation = clamp(current.torsoRotation - facing * 12, -90, 90);
     }
+  } else if (family === "reaction") {
+    // A reaction beat starts with a compact brace / weight absorption. Avoid
+    // throwing both arms to near-opposite extremes in a 3-frame wind-up.
+    pose.rootX = clamp(current.rootX - facing * 3, 80, 880);
+    pose.rootY = clamp(current.rootY + (current.rootY >= STAGE_FLOOR_Y - AIRBORNE_THRESHOLD ? 4 : 0), 250, 460);
+    pose.rootRotation = clamp(current.rootRotation - facing * 5, -65, 65);
+    pose.torsoRotation = clamp(current.torsoRotation - facing * 10, -70, 70);
+    pose[upper] = clamp(current[upper] + facing * 18, -150, 150);
+    pose[forearm] = clamp(current[forearm] + facing * 24, -150, 150);
+    pose[rearUpper] = clamp(current[rearUpper] - facing * 16, -150, 150);
+    pose[rearForearm] = clamp(current[rearForearm] - facing * 20, -150, 150);
+    pose[frontLeg] = clamp(current[frontLeg] + 10, -150, 150);
+    pose[frontShin] = clamp(current[frontShin] - 12, -150, 150);
+  } else if (family === "locomotion") {
+    // A first-frame movement beat can share frame 0 with the compiler's Start
+    // guard key. Build a readable loaded guard here because the later frame-0
+    // keyframe replaces that initial key during timeline de-duplication.
+    const guard = createGuardPose(actor, current, target);
+    Object.assign(pose, guard);
+    pose.rootX = clamp(current.rootX - facing * (style === "speedster" ? 12 : 5), 80, 880);
+    pose.rootY = clamp(current.rootY + 3, 250, 460);
+    pose.torsoRotation = clamp(current.torsoRotation - facing * (style === "tactical" ? 11 : 7), -70, 70);
+    pose[frontLeg] = clamp(pose[frontLeg] - 8, -150, 150);
+    pose[frontShin] = clamp(pose[frontShin] + 12, -150, 150);
+    pose[rearLeg] = clamp(pose[rearLeg] + 7, -150, 150);
   } else if (family === "stance") {
     return createGuardPose(actor, current, target);
   } else if (family === "environment") {
@@ -183,8 +234,10 @@ export function createAnticipationPose(actor: CharacterId, beat: AnimationBeat, 
     pose.rootY = clamp(current.rootY + 9, 250, 460);
     pose.rootX = clamp(current.rootX - facing * 12, 80, 880);
     pose.torsoRotation = clamp(current.torsoRotation - facing * 17, -70, 70);
-    pose[upper] = 76;
-    pose[forearm] = 116;
+    if (family !== "locomotion") {
+      pose[upper] = 76;
+      pose[forearm] = 116;
+    }
   }
   return pose;
 }
@@ -206,10 +259,12 @@ export function createGuardPose(actor: CharacterId, current: RigPose, target?: R
     leftThigh: clamp(current.leftThigh * 0.35 - 8, -150, 150),
     rightThigh: clamp(current.rightThigh * 0.35 + 8, -150, 150)
   };
-  pose[`${front}UpperArm` as "leftUpperArm" | "rightUpperArm"] = 74;
-  pose[`${front}Forearm` as "leftForearm" | "rightForearm"] = 94;
-  pose[`${rear}UpperArm` as "leftUpperArm" | "rightUpperArm"] = -66;
-  pose[`${rear}Forearm` as "leftForearm" | "rightForearm"] = -92;
+  // Raised, bent guard: the previous 74°/94° values made both arm segments
+  // almost horizontal, creating a visible T-pose at the opening of the film.
+  pose[`${front}UpperArm` as "leftUpperArm" | "rightUpperArm"] = 118;
+  pose[`${front}Forearm` as "leftForearm" | "rightForearm"] = 160;
+  pose[`${rear}UpperArm` as "leftUpperArm" | "rightUpperArm"] = -118;
+  pose[`${rear}Forearm` as "leftForearm" | "rightForearm"] = -160;
   return pose;
 }
 
@@ -249,6 +304,27 @@ export function createFollowThroughPose(actor: CharacterId, beat: AnimationBeat,
   } else if (family === "dodge") {
     pose.rootX = clamp(strike.rootX - facing * 8, 80, 880);
     pose.rootRotation = clamp(strike.rootRotation + facing * 3, -65, 65);
+  } else if (family === "reaction") {
+    // Recoil continues after the initial impact. Airborne reactions should begin
+    // descending before the landing key, while grounded staggers take another
+    // small recovery step instead of holding a frozen hit pose.
+    const away = -facing;
+    pose.rootX = clamp(strike.rootX + away * (6 + power * 1.5), 80, 880);
+    const altitude = Math.max(0, STAGE_FLOOR_Y - strike.rootY);
+    pose.rootY = clamp(strike.rootY + (altitude > AIRBORNE_THRESHOLD ? Math.max(12, altitude * 0.55) : 3), 250, STAGE_FLOOR_Y);
+    pose.rootRotation = clamp(strike.rootRotation * 0.72, -65, 65);
+    pose.torsoRotation = clamp(strike.torsoRotation * 0.68, -90, 90);
+    pose.headRotation = clamp(strike.headRotation * 0.72, -90, 90);
+    pose.leftUpperArm = clamp(strike.leftUpperArm * 0.76, -160, 160);
+    pose.rightUpperArm = clamp(strike.rightUpperArm * 0.76, -160, 160);
+    pose.leftForearm = clamp(strike.leftForearm * 0.78, -160, 160);
+    pose.rightForearm = clamp(strike.rightForearm * 0.78, -160, 160);
+    pose.leftThigh = clamp(strike.leftThigh * 0.82, -150, 150);
+    pose.rightThigh = clamp(strike.rightThigh * 0.82, -150, 150);
+    pose.leftShin = clamp(strike.leftShin * 0.78, -150, 150);
+    pose.rightShin = clamp(strike.rightShin * 0.78, -150, 150);
+    pose.deformX = 1.04;
+    pose.deformY = 0.96;
   }
   return pose;
 }

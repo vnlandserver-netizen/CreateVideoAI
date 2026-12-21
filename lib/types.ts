@@ -17,7 +17,7 @@ export type SoundCue = "none" | "whoosh" | "punch" | "kick" | "block" | "energy"
 export type EasingName = "linear" | "ease-in" | "ease-out" | "ease-in-out";
 export type SceneEnvironment = "training-arena" | "desktop-world" | "voxel-world" | "neon-city" | "industrial" | "abstract-space";
 export type EnvironmentPropType = "block" | "crate" | "platform" | "panel" | "window" | "portal" | "button" | "data-cube" | "cursor" | "selection" | "timeline" | "brush" | "eraser";
-export type EnvironmentAction = "none" | "break" | "build" | "activate" | "push" | "throw" | "bounce" | "interact";
+export type EnvironmentAction = "none" | "break" | "fracture" | "build" | "activate" | "push" | "throw" | "bounce" | "interact";
 export type CombatStyle = "martial-arts" | "speedster" | "aerial" | "heavy" | "weapon" | "energy" | "tactical" | "environmental";
 
 export interface EnvironmentProp {
@@ -29,6 +29,22 @@ export interface EnvironmentProp {
   height: number;
   color: string;
   label?: string;
+}
+export type EnvironmentJointType = "distance" | "revolute" | "weld" | "spring";
+export interface EnvironmentJoint {
+  id: string;
+  type: EnvironmentJointType;
+  bodyA: string;
+  bodyB: string;
+  anchorA?: { x: number; y: number };
+  anchorB?: { x: number; y: number };
+  restLength?: number;
+  minLength?: number;
+  maxLength?: number;
+  referenceAngle?: number;
+  stiffness?: number;
+  damping?: number;
+  enabled?: boolean;
 }
 
 /** Angles are degrees. Arm/leg angles are measured from the local downward axis. */
@@ -125,6 +141,58 @@ export interface AnimationBeat {
   environmentTargetId?: string;
 }
 
+export type DrawingTool = "pen" | "eraser" | "line" | "arrow" | "rectangle" | "ellipse" | "bezier";
+export interface VectorStroke {
+  id: string;
+  tool: DrawingTool;
+  color: string;
+  size: number;
+  points: DrawingPoint[];
+  /** Editable cubic Bézier handles for curves authored in the drawing editor. */
+  curveControls?: { control1: { x: number; y: number }; control2: { x: number; y: number } };
+}
+export interface RasterDrawingLayer {
+  id: string;
+  name: string;
+  visible: boolean;
+  opacity: number;
+  /** Transparent PNG for this independent paint layer. Omitted means blank. */
+  dataUrl?: string;
+}
+export interface DrawingPoint {
+  x: number;
+  y: number;
+  /** Normalized stylus pressure. Mouse input uses a stable fallback of 0.5. */
+  pressure?: number;
+}
+export interface VectorDrawingCel {
+  id: string;
+  frame: number;
+  actor: CharacterId;
+  strokes: VectorStroke[];
+  /** Optional transparent PNG cel, exposed until the next raster cel for this actor. */
+  rasterDataUrl?: string;
+  /** Optional independent raster paint stack; omitted on legacy projects. */
+  rasterLayers?: RasterDrawingLayer[];
+  /** An explicit blank raster exposure that stops the previous PNG cel from holding. */
+  rasterCleared?: boolean;
+}
+export type CharacterFaceStyle = "none" | "eyes" | "visor" | "angry";
+export type CharacterHandStyle = "fist" | "open" | "blade" | "energy";
+export interface CharacterStyleKeyframe {
+  id: string;
+  frame: number;
+  actor: CharacterId;
+  faceStyle: CharacterFaceStyle;
+  handStyle: CharacterHandStyle;
+}
+export interface CharacterLook {
+  accentColor: string;
+  faceStyle: CharacterFaceStyle;
+  handStyle: CharacterHandStyle;
+}
+export type CharacterLookSet = Record<CharacterId, CharacterLook>;
+
 export interface AnimationScene {
   id: string;
   title: string;
@@ -137,6 +205,12 @@ export interface AnimationScene {
   cameraKeyframes?: import("@/lib/camera").CameraKeyframe[];
   environment?: SceneEnvironment;
   environmentProps?: EnvironmentProp[];
+  /** Optional 2D physical constraints between environment props. */
+  environmentJoints?: EnvironmentJoint[];
+  /** Frame-accurate vector overlay cels; optional for legacy projects. */
+  drawingCels?: VectorDrawingCel[];
+  /** Stepped face/hand acting changes; the latest key is held until replaced. */
+  characterStyleKeyframes?: CharacterStyleKeyframe[];
 }
 
 export interface Storyboard {

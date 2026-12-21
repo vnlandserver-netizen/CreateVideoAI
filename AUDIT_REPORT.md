@@ -1,128 +1,82 @@
-# STICKFORGE AI v2.1.3 — Full Source and Logic Audit
+# STICKFORGE AI v2.5.0 — Full Source Audit and Completion Report
 
-- **Audit date:** 2026-12-20
-- **Audited baseline:** `STICKFORGE_AI_v2.1.2_COMPOSITION_QA_AUDITED.zip`
-- **Baseline SHA-256:** `47916d29587291de41bee4b7b00c747fc00456cad9344b7cc02c2defdff36ba2`
-- **Resulting source version:** `2.1.3`
-- **Scope:** complete supplied source tree; all TypeScript/TSX syntax; local import graph; project persistence and migration; scene operations; AI request contracts; motion/rig/IK/contact; camera; composition/scene QA; environment interactions; audio; media-provider routes; Cloud Sync; security configuration; package/deployment configuration and regression suite.
+**Audit date:** 2026-12-21  
+**Source baseline:** v2.4.1  
+**Audited release:** v2.5.0  
+**Runtime:** Node.js 22.16.0  
+**Status:** deterministic source suite and isolated strict core TypeScript audit passed; dependency-backed full-app typecheck/build and live browser acceptance remain blocked/unverified.
 
-## 1. Executive result
+## Executive result
 
-**Source-level regression result: PASS after fixes. Full production acceptance: CONDITIONAL / NOT CERTIFIED.**
+The v2.4.1 open items were implemented in source where feasible: actor-specific raster paint stacks, stylus pressure, raster cel transitions, vector editing/in-betweening, swept translational collision checks, environment joints, fracture debris, higher-resolution motion diagnostics, preservation of editor-authored data during AI scene regeneration, and Chromium/Edge browser E2E automation.
 
-The v2.1.2 archive was verified before editing. A deeper review found data-integrity issues that the existing regression suite had not covered, plus an upstream-response memory-bound weakness in the ElevenLabs Foley route. These have been corrected in v2.1.3 and regression tests were added.
+A further audit of the v2.5.0 Studio joint controls found a real initial-impulse bug: the editor placed both distance-joint anchors at a shared midpoint while assigning the current body-center gap as `restLength`. The solver therefore saw zero anchor distance with a non-zero target and immediately pushed connected bodies apart. Type/body selectors also changed bindings without recalculating constraint geometry. These paths are fixed and now covered by tests. The accepted local-anchor and joint-distance limits were expanded to cover the entire valid environment-prop coordinate range.
 
-Final checks performed in this environment:
+No lockfile was fabricated. Dependency installation previously failed because the environment could not resolve `registry.npmjs.org` (`EAI_AGAIN`). The final full typecheck and Next.js build were attempted again and remain blocked by the absent project dependencies.
 
-| Check | Result |
-|---|---|
-| Baseline ZIP integrity / CRC | PASS |
-| Baseline SHA-256 against sidecar | PASS |
-| TypeScript/TSX syntax scan | PASS — 58 modules plus 1 declaration file; zero syntax diagnostics |
-| Local import graph | PASS — 89 source/script files, 119 relative or `@/` imports, 0 unresolved paths |
-| Deterministic regression suite | PASS — all 29 test scripts |
-| Strict isolated core TypeScript check | PASS — `tsc --noEmit -p tsconfig.core-audit.json --pretty false` |
-| Node runtime guard | PASS — Node `v22.16.0`, expected `22.x` |
-| Secret-named file scan | PASS — no `.env` (except `.env.example`, if present), private-key or service-account files found |
-| Whole-app `npm run typecheck` | BLOCKED — dependencies absent; Next.js, React, Zod, Lucide and Node type packages cannot resolve |
-| `npm run build` | BLOCKED — Node prebuild guard passes, then `next: not found` because `node_modules` is absent |
-| Browser export / live providers / Vercel | NOT RUN — requires installed dependencies, browser session and owner credentials/deployment |
+## Changes completed
 
-The syntax scan parses every discovered TypeScript/TSX module, and the import scan resolves local module paths. The core strict check covers the isolated engine modules listed in `tsconfig.core-audit.json`. These checks do **not** prove that every runtime behavior or every dependency-integrated type is correct; production build and browser verification remain separate gates.
+### Drawing and cel workflow
+- Added independent multi-layer transparent PNG raster paint surfaces per actor/frame, with layer name, order, visibility and opacity controls.
+- Added normalized stylus pressure to freehand vector/raster input; mouse input retains a deterministic fallback.
+- Added bounded raster-layer cross-fades across keyed exposures, including held/blank exposure handling and project-file persistence.
+- Added vector node editing, cubic Bézier control handles and compatible vector in-betweening.
+- Preserved actor isolation and separated guide/background/raster/vector compositing; canceled pointer operations roll back rather than committing partial strokes.
 
-## 2. Defects found and fixed in v2.1.3
+### Environment physics and joint editor
+- Added conservative swept translational collision detection before OBB/SAT resolution to reduce fast-body tunnelling.
+- Added distance, spring, revolute/hinge and weld constraints with bounded iterative anchor/angle correction and damping.
+- Fixed Studio joint creation: distance/spring joints use body-center anchors and capture the current center spacing as `restLength`; hinge/weld joints begin with two local anchors mapped to the same world-space midpoint.
+- Fixed changing a joint's type or either connected body: the editor recalculates anchors/rest length for the new configuration, preventing stale geometry and initial impulses.
+- Expanded project validation to allow local anchors up to ±700 and rest/min/max joint distances up to 1600 units, covering the complete accepted environment-prop placement range.
+- Added beat-level `fracture` action that replaces an active prop with four independently simulated debris bodies; fixed CCD ordering, weld angular correction, fracture-first visibility and parent/shard rebuild cleanup.
 
-### 2.1 Scene deletion could make a valid project unrecoverable after refresh
+### Motion analysis and AI regeneration
+- Increased selected-frame optical-flow analysis to a 640×360 working grid with coarse-to-fine Horn–Schunck estimation and bounded summaries.
+- AI scene regeneration retains hand-authored drawing cels and character acting keys. Physics joints survive only when both referenced props remain; dropped references are reported.
 
-**Failure:** scene operations preserve exact 24-FPS frame counts. Deleting a 32-frame scene from a project totaling 192 frames leaves 160 frames, or 6.666… seconds. `parseSavedProject` previously rejected any aggregate frame total not divisible by 24. The editor could write the autosave successfully, then reject that same autosave on the next refresh and move it into recovery handling.
+### Source and test-harness corrections
+- Added the missing `EnvironmentJoint` type import in the canvas renderer.
+- Preserved TypeScript narrowing for audio-track restoration inside asynchronous callbacks.
+- Copied incoming optical-flow typed arrays into fresh `ArrayBuffer`-backed arrays for TypeScript compatibility.
+- Updated scoped-package parsing in the import-graph audit and updated Canvas renderer test stubs to the current raster-layer API.
+- Added Playwright acceptance tests for Studio loading, joint project round-trip and fracture controls, plus GitHub Actions jobs for Chromium and Microsoft Edge.
 
-**Fix:** project persistence now treats frames as authoritative and accepts any positive aggregate frame count within the 60-second limit. The duration is recalculated as `totalFrames / 24`. `.stickforge` export/import preserves that exact fractional-second duration. The generation API remains a separate contract accepting whole seconds from 8 to 60; the client normalizes the request and displays the adjustment rather than sending an invalid duration.
+## Verification evidence
 
-**Regression:** delete → autosave serialization → reload retains all remaining frames; fractional `.stickforge` round-trip retains exact duration.
+| Check | Result | Evidence / scope |
+|---|---|---|
+| `npm test` | PASS | All 46 registered deterministic test stages passed. |
+| Source syntax scan | PASS | 70 TypeScript/TSX modules plus one declaration file; zero syntax diagnostics. |
+| Import graph | PASS | 120 source/script modules, 158 local imports, six declared external packages and zero unresolved local paths. |
+| Isolated strict core TypeScript | PASS | `tsc --project tsconfig.core-audit.json --pretty false`; includes `lib/environment-joints.ts`. |
+| Runtime guard | PASS | Node.js 22.16.0 satisfies Node 22.x. |
+| Project-file regression | PASS | Schema-v1 compatibility, vector/raster layers, pressure, portable audio, physics constraints, long-distance joints, malformed/future/oversized rejection. |
+| Physics regression | PASS | OBB/SAT, swept CCD, distance/revolute/weld, fracture lifecycle, impulses/friction and deterministic scrubbing. |
+| Studio joint-editor regression | PASS | Stable creation, captured rest spacing across the full legal stage range, shared hinge anchors, spring configuration, body rebinding and Studio control wiring. |
+| Motion-analysis regression | PASS | 96×54, 192×108 and 640×360 test textures, confidence bounds, static and invalid frames. |
+| Scene-regeneration regression | PASS | Drawing cels, acting keys, valid-joint preservation and fracture-first lifecycle. |
+| Full `npm run typecheck` | BLOCKED | `next`, `react`, `zod`, `lucide-react`, `@playwright/test` and Node/framework type packages are absent. The unresolved modules cause cascading JSX/implicit-any diagnostics, so this run cannot certify or reject the full app typing. |
+| `npm run build` | BLOCKED | The Node 22 runtime guard passes, but the build stops at `next: not found` because Next.js is not installed. |
+| Playwright Chromium/Edge E2E | CONFIGURED, NOT RUN | Browser projects and CI jobs exist, but Playwright and the production app cannot be installed/launched in this runtime. |
+| Decoded video export/A/V sync | NOT VERIFIED | Requires an actual browser build and inspection of exported files. |
+| Live AI/media providers and Vercel deployment | NOT VERIFIED | Requires user-owned keys, provider quotas and deployment access. |
 
-### 2.2 Duplicated scenes shared nested mutable objects
+### Dependency installation evidence
 
-**Failure:** the scene duplication helper previously spread the scene object and shallow-copied beat/keyframe arrays. Nested objects and arrays (actor/target pose snapshots, VFX cues, combat zones, rig poses, foot locks, motion curves, camera keys and environment props) could still be shared with the source scene. Editing a duplicate could therefore mutate the original scene through a shared reference.
+A dependency installation was attempted with bounded retries and timed out/faulted at npm registry DNS resolution (`EAI_AGAIN` for `registry.npmjs.org`). No `package-lock.json` was created or hand-authored. Generate and commit a real lockfile with npm in a network-enabled environment.
 
-**Fix:** duplication now deep-clones the complete scene before assigning a new scene ID and fresh beat/keyframe IDs. The duplicate retains its exact original frame duration and timing.
+## Remaining technical boundaries
 
-**Regression:** nested object/array identity is independent after duplication; edits to the duplicate do not alter the original.
+These are explicit product limits, not bugs silently described as complete:
 
-### 2.3 Project restore accepted incomplete or inconsistent data
+1. The character system remains a 2D line-segment skeletal rig; it is not arbitrary mesh deformation or a full hand-drawn cel animation package.
+2. Raster in-betweening is a deterministic cross-fade of independent layers, not pixel-level morphing or optical-flow warping. Compatible vector strokes interpolate; unrelated topologies are held.
+3. Physics is a bounded deterministic 2D environment solver, not a general-purpose Box2D replacement. CCD is conservative for translation and does not fully sweep large rotational movement. Joints use bounded position/angle solving. Fracture emits four rectangular debris pieces rather than arbitrary polygon/Voronoi shards. Soft-body deformation and articulated fighter rigid-body physics are not implemented.
+4. Optical flow is computed on selected frames at 640×360, not every native-resolution frame. It is a motion diagnostic rather than semantic action understanding.
+5. Browser playback/export cadence depends on the actual device, browser throttling and codec support; requested 24 FPS is not proof of decoded 24 FPS output.
+6. IndexedDB retention affects browser-autosave audio recovery. Portable `.stickforge` files embed audio and should be retained as durable backups.
 
-**Failure:** project storage rejected a valid environment prop when its optional `label` was omitted, did not consistently reject environment actions that referenced a non-existent prop, and did not validate optional `combatStyle` values against the supported enum.
+## Release recommendation
 
-**Fix:** optional labels are treated as optional; supported combat styles are enumerated at restore time; every non-`none` environment action must reference an existing prop in the same scene.
-
-**Regression:** unlabeled props restore, unknown combat styles fail closed, and missing environment targets are rejected.
-
-### 2.4 ElevenLabs Foley route buffered the entire upstream response before enforcing its cap
-
-**Failure:** the route called `response.arrayBuffer()` and only then rejected payloads larger than 3 MiB. An oversized or incorrectly advertised provider response could therefore allocate more memory than the route's stated limit before rejection.
-
-**Fix:** new `lib/bounded-response.ts` reads the response stream incrementally, uses `Content-Length` only as an early-rejection hint, independently counts actual streamed bytes, cancels the stream as soon as the hard cap is exceeded, and returns a bounded byte array only after completion. The Foley route uses the helper before base64 conversion.
-
-**Regression:** normal bounded response, declared oversized response, streamed oversized response without a reliable length, empty body and invalid size limits.
-
-## 3. Broader source and logic review
-
-The following core areas were reviewed against their types, callers and regression coverage:
-
-- **Project lifecycle:** local autosave/hydration, legacy migration, project-size limits, `.stickforge` envelope, schema version checks, recovery behavior and scene CRUD.
-- **Scene/editor mutation:** IDs, beat windows, frame counts, undo/redo-facing immutable updates, nested scene cloning, rig keyframe copy/paste/retime constraints.
-- **AI contracts:** generation Zod schema, strict structured output shape, model allowlist, beat regeneration immutable frame window, target actor validation, environment prop references, review-pass validation and issue aggregation.
-- **Motion:** six action phases, eight combat styles, aerial continuity, simultaneous-clash recovery, anticipation/drive/contact/follow-through/recovery, target brace and knockback.
-- **Rig/physics:** pose bounds, two-bone IK, facing, foot anchors, automatic/manual foot-lock behavior, keyframe easing, cubic Bezier trajectories and contact-volume geometry.
-- **Camera/composition:** frame boundary normalization, camera interpolation, world/screen transforms, perspective projection, camera key uniqueness and composition QA.
-- **Environment/VFX/audio:** prop action direction, renderer VFX dispatch, Web Audio scheduling, audio timeline cues, GIF encoding and sprite-sheet pixel coverage.
-- **API/security:** server-only provider credentials, access-code checks, bounded incoming request bodies, Zod validation, provider timeout handling, sanitized user-facing errors, Runway output host restrictions and bounded Foley streaming.
-- **Cloud Sync:** same-origin controls, HttpOnly cookie lifecycle, refresh-token rotation, stale-session cleanup, user-scoped REST requests and RLS schema tests.
-- **Deployment:** Node 22 runtime guard, Next.js/Webpack/Vercel configuration and GitHub Actions workflow.
-
-## 4. Regression results
-
-`npm test` completed successfully after all v2.1.3 changes. The 29 scripts cover source syntax, motion engine, rig/IK/keyframes, project storage, storyboard normalization, beat timeline, beat metadata, audio cues, security, Groq configuration, generation contract, deployment config, VFX renderer, project-file format, scene tools, advanced toolkit, combat volumes, combo library, GIF encoder, character proportions, audio engine, AI review, Cloud Sync, scene quality/composition, sprite sheets, director skills, camera, environment motion and media pipeline.
-
-Additional direct checks:
-
-```text
-npx --no-install tsc --noEmit -p tsconfig.core-audit.json --pretty false
-[PASS]
-
-node scripts/check-build-runtime.cjs
-[PASS] Node.js v22.16.0 (expected 22.x)
-```
-
-## 5. Known blockers and release risks
-
-### Dependency installation / full build
-
-The source package has no `package-lock.json` and no `node_modules`. A previous install attempt was blocked by npm registry DNS (`EAI_AGAIN`). In this verification session:
-
-- `npm run typecheck` was executed and could not resolve Next.js, React, Zod, Lucide or Node type packages. The resulting secondary JSX/implicit-any diagnostics are consequences of those missing type packages and are not a valid full-app typecheck result.
-- `npm run build` ran the Node 22 prebuild check successfully but then stopped because the `next` executable is unavailable.
-- No lockfile was fabricated. Run `npm install` from a network-enabled Windows/Linux environment, commit the generated lockfile, then use `npm ci` for reproducible installation.
-
-### Browser / provider / deployment
-
-Not verified in this environment:
-- Actual Chrome and Edge playback, user interaction and MediaRecorder export.
-- Real encoded WebM frame cadence, dropped frames, duration and audio/video drift. Requesting 24 FPS from `captureStream(24)` does not by itself prove a constant 24-FPS file.
-- Live Groq generation/review, OpenRouter image/edit/Vision, Runway video, ElevenLabs Foley and Supabase auth/RLS.
-- GitHub Actions execution and Vercel Preview/Production deployment.
-
-### Operational security
-
-The shared `STICKFORGE_ACCESS_CODE` is a deployment gate, not individual user authentication or durable rate limiting. Production operators should restrict access, use a high-entropy code, monitor provider usage and rotate credentials if disclosed. Cloud Sync must retain Supabase RLS and never add a service-role key to the browser.
-
-## 6. Animation quality versus Alan Becker
-
-The audit assesses broad animation craft, not imitation. STICKFORGE must keep original VECTOR/RAZE designs, staging, assets and choreography. The engine now has meaningful foundations—six-phase combat, physical contact fitting, recoil, camera, composition checks, environment interactions, VFX/audio and AI review—but source tests cannot establish parity with the hand-authored polish of Alan Becker's finished films.
-
-Remaining craft gaps include stronger full-body momentum/balance, richer secondary motion and deformation, more convincing environment collision/consequence, hand-authored or model-assisted smear/impact frames, more deliberate cinematic editing, and human review of actual rendered exports. A prior supplied WebM sample predates the v2.1.1/v2.1.2 source releases and is not evidence of v2.1.3 output quality.
-
-## 7. Release decision
-
-**v2.1.3 source regression and isolated core checks: PASS. Full production release: CONDITIONAL / NOT CERTIFIED.**
-
-Do not label this build production-verified until dependencies are installed reproducibly, whole-app typecheck/build and CI pass, Chrome/Edge export QA confirms actual cadence and audio sync, live providers are tested with owner credentials, and a Vercel Preview deployment passes `docs/RELEASE_CHECKLIST.md`.
+The deterministic source suite and isolated strict core audit are green; the identified source-level defects in this cycle, including the Studio joint-creation/rebinding impulse, are fixed and regression-covered. Treat v2.5.0 as **source-verified, not production-certified** until a network-enabled environment generates a real lockfile, passes full typecheck/build, runs Chromium/Edge E2E, and verifies decoded video/A/V output. Complete live provider and Vercel acceptance separately.

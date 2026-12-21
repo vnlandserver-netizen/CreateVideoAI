@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { authorizeMediaProvider, readMediaJson, safeProviderError } from "@/lib/media-server";
-import { readBoundedResponseBytes } from "@/lib/bounded-response";
+import { readBoundedResponseBytes, readBoundedResponseJson } from "@/lib/bounded-response";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -29,7 +29,8 @@ export async function POST(request: Request) {
       signal: AbortSignal.timeout(55_000)
     });
     if (!response.ok) {
-      const payload = await response.json().catch(() => null);
+      const boundedPayload = await readBoundedResponseJson(response, 128 * 1024);
+      const payload = boundedPayload.ok ? boundedPayload.value : null;
       return NextResponse.json({ error: safeProviderError(payload, `ElevenLabs sound generation failed (${response.status}).`) }, { status: response.status === 429 ? 429 : 502, headers: { "Cache-Control": "no-store" } });
     }
     const bounded = await readBoundedResponseBytes(response, 3 * 1024 * 1024);

@@ -6,7 +6,8 @@ import {
 
 export const PROJECT_FILE_FORMAT = "stickforge-project" as const;
 export const PROJECT_FILE_SCHEMA_VERSION = 1;
-export const MAX_PROJECT_FILE_BYTES = MAX_PROJECT_JSON_BYTES + 64 * 1024;
+export const MAX_PROJECT_FILE_PAYLOAD_BYTES = 112 * 1024 * 1024;
+export const MAX_PROJECT_FILE_BYTES = MAX_PROJECT_FILE_PAYLOAD_BYTES + 64 * 1024;
 
 export interface ProjectFileEnvelope {
   format: typeof PROJECT_FILE_FORMAT;
@@ -24,8 +25,8 @@ function utf8Size(value: string): number {
   return new TextEncoder().encode(value).byteLength;
 }
 
-export function serializeProjectFile(project: SavedProject, appVersion = "2.1.3", exportedAt = new Date().toISOString()): string | null {
-  const normalized = parseSavedProject(JSON.stringify(project));
+export function serializeProjectFile(project: SavedProject, appVersion = "2.5.0", exportedAt = new Date().toISOString()): string | null {
+  const normalized = parseSavedProject(JSON.stringify(project), MAX_PROJECT_FILE_PAYLOAD_BYTES);
   if (!normalized || !Number.isFinite(Date.parse(exportedAt))) return null;
 
   const envelope: ProjectFileEnvelope = {
@@ -41,7 +42,7 @@ export function serializeProjectFile(project: SavedProject, appVersion = "2.1.3"
 
 export function parseProjectFile(raw: string): ProjectFileParseResult {
   if (raw.length > MAX_PROJECT_FILE_BYTES || utf8Size(raw) > MAX_PROJECT_FILE_BYTES) {
-    return { ok: false, error: "Project file exceeds the 5 MiB import limit." };
+    return { ok: false, error: "Project file exceeds the 112 MiB import limit." };
   }
 
   let decoded: unknown;
@@ -68,7 +69,7 @@ export function parseProjectFile(raw: string): ProjectFileParseResult {
     }
     const projectJson = JSON.stringify(record.project);
     if (typeof projectJson !== "string") return { ok: false, error: "Project payload cannot be decoded." };
-    const project = parseSavedProject(projectJson);
+    const project = parseSavedProject(projectJson, MAX_PROJECT_FILE_PAYLOAD_BYTES);
     return project
       ? { ok: true, project, schemaVersion: PROJECT_FILE_SCHEMA_VERSION, legacy: false }
       : { ok: false, error: "Project data failed validation. The file may be damaged or incompatible." };

@@ -11,6 +11,12 @@ function textOf(beat: Pick<AnimationBeat, "action" | "move" | "target" | "effect
 
 export function inferActionType(beat: Pick<AnimationBeat, "action" | "move" | "target" | "effect">): BeatActionType {
   const text = textOf(beat);
+  // Evasion must win over incidental attack nouns: "duck under the counter-kick"
+  // is defensive movement, not a kick performed by this actor.
+  if (/\b(dodge|evade|duck|slide|slip|roll|backstep|avoid)\b/.test(text)) return "defense";
+  // A deliberate counter after a guard is a composite offensive beat. Detect it
+  // before the generic guard rule so "guard and counter-kick" keeps its strike.
+  if (/\b(counter[- ]?(?:punch|kick|strike|attack)|block[- ]?counter|parry[- ]?counter)\b/.test(text)) return "attack";
   if (/\b(block|parry|deflect|shield)\b/.test(text) || /\bguard\b/.test(text) && !/\bstance\b/.test(text)) return "defense";
   if (/\b(recoil|knockback|launch|thrown|stagger|fall|hit reaction)\b/.test(text)) return "reaction";
   if (/\b(clash|collision|exchange|weapon clash)\b/.test(text)) return "clash";
@@ -25,8 +31,15 @@ export function inferActionType(beat: Pick<AnimationBeat, "action" | "move" | "t
 
 export function inferReaction(beat: Pick<AnimationBeat, "action" | "move" | "target" | "effect" | "impact">): ReactionType {
   const text = textOf(beat);
-  if (/\b(block|guard|parry|deflect)\b/.test(text)) return "block";
-  if (/\b(dodge|evade|duck|slip|roll|miss)\b/.test(text)) return "dodge";
+  const targetText = beat.target.toLowerCase();
+  const isCounterAttack = /\b(counter[- ]?(?:punch|kick|strike|attack)|block[- ]?counter|parry[- ]?counter)\b/.test(`${beat.action} ${beat.move}`.toLowerCase());
+  // A guard/parry in the actor's description can be the setup to a counter. Only
+  // infer a target block from the target description in that case; otherwise a
+  // defender's own guard is mistaken for the opponent's reaction.
+  if (/\b(block|guard|parry|deflect)\b/.test(targetText)
+    || (!isCounterAttack && /\b(block|guard|parry|deflect)\b/.test(text))) return "block";
+  if (/\b(dodge|evade|duck|slip|roll|miss)\b/.test(targetText)
+    || (!isCounterAttack && /\b(dodge|evade|duck|slip|roll|miss)\b/.test(text))) return "dodge";
   if (/\b(launch|airborne|thrown|flung)\b/.test(text)) return "launch";
   if (/\b(stagger|stun)\b/.test(text)) return "stagger";
   if (beat.impact >= 4) return "heavy-recoil";
@@ -39,7 +52,7 @@ export function inferTrajectory(beat: Pick<AnimationBeat, "action" | "move" | "t
   if (/\b(sweep|roundhouse|spinning|circular)\b/.test(text)) return "sweep";
   if (/\b(arc|hook|uppercut|rising)\b/.test(text)) return "arc";
   if (/\b(dash|rush|burst|charge|lunge|overdrive)\b/.test(text)) return "dash";
-  if (/\b(backstep|retreat|slide|dodge|evade|roll)\b/.test(text)) return "backstep";
+  if (/\b(backstep|retreat|slide|dodge|evade|duck|slip|roll|avoid)\b/.test(text)) return "backstep";
   if (/\b(jump|jumping|leap|takeoff)\b/.test(text)) return "jump";
   if (/\b(fall|launch|thrown|knockback)\b/.test(text)) return "fall";
   if (/\b(stance|guard|block|hold|idle)\b/.test(text)) return "stationary";

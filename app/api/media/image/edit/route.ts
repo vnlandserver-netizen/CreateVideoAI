@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { readBoundedResponseJson } from "@/lib/bounded-response";
 import { authorizeMediaProvider, configuredOpenRouterModel, DEFAULT_OPENROUTER_IMAGE_MODEL, imageAspectRatio, openRouterImageModelSupportsBackground, readMediaJson, safeProviderError } from "@/lib/media-server";
 
 export const runtime = "nodejs";
@@ -62,11 +63,13 @@ export async function POST(request: Request) {
       cache: "no-store",
       signal: AbortSignal.timeout(55_000)
     });
-    const payload: unknown = await response.json().catch(() => null);
+    const boundedPayload = await readBoundedResponseJson(response, 4_400_000);
+    const payload = boundedPayload.ok ? boundedPayload.value : null;
     if (!response.ok) {
       const status = response.status === 429 ? 429 : response.status === 402 ? 402 : 502;
       return NextResponse.json({ error: safeProviderError(payload, `OpenRouter image editing failed (${response.status}). Check that your model supports input references.`) }, { status, headers: { "Cache-Control": "no-store" } });
     }
+    if (!boundedPayload.ok) return NextResponse.json({ error: "OpenRouter returned an unreadable or oversized image-edit response. Try standard quality." }, { status: 502, headers: { "Cache-Control": "no-store" } });
     const image = extractImage(payload);
     if (!image) return NextResponse.json({ error: "OpenRouter returned no edited image. Verify that OPENROUTER_IMAGE_MODEL supports input_references." }, { status: 502, headers: { "Cache-Control": "no-store" } });
     if (parsed.data.background === "transparent" && image.mimeType !== "image/png") return NextResponse.json({ error: "Edited transparent output was not returned as PNG. Retry or choose an opaque background." }, { status: 502, headers: { "Cache-Control": "no-store" } });

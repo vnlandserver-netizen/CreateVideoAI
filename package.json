@@ -1,6 +1,6 @@
 {
   "name": "stickforge-ai",
-  "version": "2.1.3",
+  "version": "2.5.0",
   "private": true,
   "packageManager": "npm@10.9.2",
   "engines": {
@@ -14,7 +14,7 @@
     "lint": "npm run typecheck",
     "typecheck": "tsc --noEmit",
     "check": "npm run test && npm run typecheck && npm run build",
-    "test": "npm run test:syntax && npm run test:motion-engine && npm run test:rig && npm run test:project && npm run test:storyboard && npm run test:beats && npm run test:metadata && npm run test:audio && npm run test:security && npm run test:groq-config && npm run test:generation-contract && npm run test:deployment-config && npm run test:vfx && npm run test:project-file && npm run test:scenes && npm run test:advanced-toolkit && npm run test:combat-engine && npm run test:combo-library && npm run test:gif-encoder && npm run test:proportions && npm run test:audio-engine && npm run test:ai-review && npm run test:cloud-sync && npm run test:scene-quality && npm run test:sprite-sheet && npm run test:director-skills && npm run test:camera && npm run test:environment-motion && npm run test:media-pipeline",
+    "test": "npm run test:syntax && npm run test:import-graph && npm run test:bounded-response && npm run test:motion-engine && npm run test:animation-dynamics && npm run test:default-storyboard && npm run test:rig && npm run test:project && npm run test:storyboard && npm run test:beats && npm run test:metadata && npm run test:audio && npm run test:security && npm run test:groq-config && npm run test:generation-contract && npm run test:deployment-config && npm run test:vfx && npm run test:project-file && npm run test:scenes && npm run test:advanced-toolkit && npm run test:combat-engine && npm run test:combo-library && npm run test:gif-encoder && npm run test:proportions && npm run test:audio-engine && npm run test:audio-track-timing && npm run test:ai-review && npm run test:scene-quality && npm run test:sprite-sheet && npm run test:director-skills && npm run test:camera && npm run test:environment-motion && npm run test:media-pipeline && npm run test:export-timing && npm run test:runway-prompt && npm run test:combat-impact && npm run test:vision-sampling && npm run test:motion-analysis && npm run test:cinematic-camera && npm run test:vector-drawing && npm run test:drawing-cel && npm run test:audio-project && npm run test:rigid-body-physics && npm run test:character-style && npm run test:scene-regeneration && npm run test:environment-joints",
     "test:syntax": "node scripts/test-source-syntax.cjs",
     "test:rig": "node scripts/test-rig-engine.cjs",
     "test:motion-engine": "node scripts/test-motion-engine.cjs",
@@ -36,14 +36,34 @@
     "test:gif-encoder": "node scripts/test-gif-encoder.cjs",
     "test:proportions": "node scripts/test-character-proportions.cjs",
     "test:audio-engine": "node scripts/test-audio-engine.cjs",
+    "test:audio-track-timing": "node scripts/test-audio-track-timing.cjs",
     "test:ai-review": "node scripts/test-ai-review-passes.cjs",
-    "test:cloud-sync": "node scripts/test-cloud-sync.cjs",
     "test:scene-quality": "node scripts/test-scene-quality.cjs",
     "test:sprite-sheet": "node scripts/test-sprite-sheet.cjs",
     "test:director-skills": "node scripts/test-director-skills.cjs",
     "test:camera": "node scripts/test-camera.cjs",
     "test:environment-motion": "node scripts/test-environment-motion.cjs",
-    "test:media-pipeline": "node scripts/test-media-pipeline.cjs"
+    "test:media-pipeline": "node scripts/test-media-pipeline.cjs",
+    "test:default-storyboard": "node scripts/test-default-storyboard.cjs",
+    "test:bounded-response": "node scripts/test-bounded-response.cjs",
+    "test:import-graph": "node scripts/test-import-graph.cjs",
+    "test:export-timing": "node scripts/test-video-export-timing.cjs",
+    "test:runway-prompt": "node scripts/test-runway-prompt.cjs",
+    "test:animation-dynamics": "node scripts/test-animation-dynamics.cjs",
+    "test:combat-impact": "node scripts/test-combat-impact-reaction.cjs",
+    "test:vision-sampling": "node scripts/test-vision-sampling.cjs",
+    "test:motion-analysis": "node scripts/test-motion-analysis.cjs",
+    "test:cinematic-camera": "node scripts/test-cinematic-camera.cjs",
+    "test:vector-drawing": "node scripts/test-vector-drawing.cjs",
+    "test:drawing-cel": "node scripts/test-drawing-cel.cjs",
+    "test:audio-project": "node scripts/test-audio-project.cjs",
+    "test:rigid-body-physics": "node scripts/test-rigid-body-physics.cjs",
+    "test:character-style": "node scripts/test-character-style.cjs",
+    "test:e2e": "playwright test",
+    "test:e2e:chromium": "playwright test --project=chromium",
+    "test:e2e:edge": "playwright test --project=msedge",
+    "test:scene-regeneration": "node scripts/test-scene-regeneration.cjs",
+    "test:environment-joints": "node scripts/test-environment-joints.cjs"
   },
   "dependencies": {
     "lucide-react": "1.92.0",
@@ -56,6 +76,7 @@
     "@types/node": "22.10.2",
     "@types/react": "19.2.0",
     "@types/react-dom": "19.2.0",
-    "typescript": "5.7.2"
+    "typescript": "5.7.2",
+    "@playwright/test": "1.66.1"
   }
 }

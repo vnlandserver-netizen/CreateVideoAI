@@ -1,159 +1,87 @@
-# STICKFORGE AI — Architecture v2.1.0
+# STICKFORGE AI — Active Architecture 2.5.0
 
-## 1. System boundaries
+## 1. System overview
 
 ```text
-Browser / Next.js client
-  ├─ React Studio and editors
-  ├─ localStorage autosave + .stickforge file import/export
-  ├─ Groq planning/review and OpenRouter media requests via same-origin API routes
-  ├─ skeletal rig / IK / combat / scene QA
-  ├─ Canvas 2D preview, onion skin, smear and VFX
-  ├─ Web Audio procedural SFX + session-imported music/dialogue
-  ├─ GIF Web Worker
-  └─ MediaRecorder WebM / conditional MP4 export
+Browser
+  ├─ React personal studio (stage / tool rail / inspector / timeline tools)
+  ├─ browser-local provider Settings (localStorage; not in project files)
+  ├─ local autosave + .stickforge import/export
+  ├─ Canvas 2D preview + rig / IK / keyframes / actor-isolated vector + multi-layer raster cels / combat / camera / CCD + OBB environment physics and joints
+  ├─ Web Audio SFX + imported music/dialogue/Foley (IndexedDB autosave, portable project embedding)
+  ├─ GIF worker and MediaRecorder WebM/conditional MP4 export
+  └─ same-origin API calls with provider-specific request headers
 
-Vercel / Next.js Node routes
-  ├─ /api/health
-  ├─ /api/generate
-  ├─ /api/review-scene
-  ├─ /api/regenerate-scene
-  ├─ /api/regenerate-beat
-  ├─ /api/media/image, vision, video, sound
-  └─ /api/cloud/* (optional Supabase auth/project proxy)
+Next.js Node routes
+  ├─ /api/generate, /api/review-scene
+  ├─ /api/regenerate-scene, /api/regenerate-beat
+  ├─ /api/health (model info + Groq key verification)
+  └─ /api/media/image, vision, video, sound
 
-External services (optional)
-  ├─ Groq Chat Completions: story/choreography planning and structured review
-  ├─ OpenRouter Gemini: image generation/editing and rendered-frame Vision QA
-  ├─ Runway: asynchronous video-generation tasks
-  ├─ ElevenLabs: Foley and generated sound effects
-  └─ Supabase Auth + PostgREST + RLS: optional project metadata/payload sync
+External providers
+  ├─ Groq: storyboard and director/review calls
+  ├─ OpenRouter: image generation/editing + rendered-frame Vision QA
+  ├─ Runway: asynchronous video tasks
+  └─ ElevenLabs: generated Foley/SFX
 ```
 
-The browser owns animation frame rendering and full-film export. Vercel hosts the app and bounded API proxy calls; no full film render runs inside Vercel Functions.
+Runway Seedance 2.5 prompts are built by `lib/runway-prompt.ts`: the combined prompt and scene continuity note must not exceed 1,000 UTF-16 code units. The user's prompt is prioritized; selected-scene context is shortened to fit.
 
-## 2. AI generation, review and regeneration
+The server is a bounded same-origin proxy. Incoming JSON and upstream provider JSON/audio/video bodies are byte-limited and streamed; provider JSON is parsed only after its response-size limit has been enforced. It does not keep user provider keys and does not fall back to server-side billable API secrets. Browser keys are held in `localStorage`, attached to calls as provider-specific headers and never placed in a project file. Anyone with control of the browser profile or same-origin script execution can read them; this must remain explicit in Settings.
 
-### Initial generation
+## 2. AI request lifecycle
 
-`POST /api/generate` validates JSON content type, request size and the shared access code, validates the request/model, calls Groq with strict Structured Outputs, validates the model result with Zod, normalizes scene/beat timing and returns an editable storyboard.
+`POST /api/generate` accepts a browser-supplied `x-groq-api-key`, bounded JSON, selected model and brief. Groq returns a structured storyboard; Zod validates it and the normalizer enforces project duration and non-overlapping beat windows. The model plans the action; it does not return a rendered video.
 
-One generation completion uses a multi-role prompt. It is not a collection of independent autonomous agents. The output contains an actor and opposing target, action/movement/reaction/contact/impact, explicit `combatStyle`, supported VFX/SFX enums, and 13-channel numeric poses for both fighters.
-
-### Review
-
-`POST /api/review-scene` runs four concurrent Groq calls:
-1. Staging and continuity.
-2. Combat choreography.
-3. Timing and pose readability.
-4. Camera and visual direction.
-
-Each result is Zod-validated. Partial pass success is retained; issues are merged by beat/category/problem, with the highest severity preserved. The response includes completed pass count and reviewer IDs.
-
-`lib/scene-quality.ts` runs deterministic checks over storyboard data (timing, physical contact, action/reaction, continuity, variety, VFX/audio metadata). Separately, `/api/media/vision` sends selected rendered frames to OpenRouter Vision QA; it does not perform continuous full-video temporal tracking or waveform analysis.
-
-### Shot regeneration
-
-`POST /api/regenerate-beat` receives full scene context, selected beat, adjacent beats and an instruction. It validates the returned beat, requires an opposing target for attack/clash, then preserves selected beat ID and exact start/end frame window. Scene regeneration remains available separately.
+`POST /api/review-scene` performs multi-perspective structured review. Deterministic `lib/scene-quality.ts` checks timing/contact/continuity/variety/composition separately. `/api/media/vision` reviews up to eight selected rendered samples and receives a bounded downsampled Horn-Schunck optical-flow summary between them; it does not analyze every full-resolution video frame.
 
 ## 3. Animation pipeline
 
 ```text
-Groq storyboard JSON
-  → Zod validation + timeline normalization
-  → actorPose / targetPose + combatStyle normalization
-  → six-phase Motion 2.0 compiler: anticipation / wind-up / drive / contact / follow-through / recovery
-  → physical hitbox-to-hurtbox fit + target brace/contact/recoil ordering
-  → per-character RigKeyframe[]
-  → frame evaluation + easing
-  → rig geometry / two-bone IK / foot pins / proportions
-  → combat hit/hurt diagnostic geometry and contact estimation
-  → Canvas character render + onion skin + smear + procedural VFX
-  → browser preview or full-film export canvas
+brief
+ → Groq structured beats and numeric actor/target poses
+ → Zod + storyboard normalizer
+ → motion family and six-phase compiler + generated breakdown key
+ → rig interpolation + IK + foot pins + combat contact
+ → camera/environment evaluation + beat-aware camera planner
+ → Canvas 2D + procedural VFX + frame-specific vector drawing cels (including arrow and Bézier tools) and frame-keyed face/hand acting
+ → Web Audio timeline
+ → browser MediaRecorder export
 ```
 
-Rig data includes root X/Y, root/head/torso rotation and bilateral upper arm, forearm, thigh and shin angles. Keyframes add ID, actor, frame, easing, label and optional foot anchors. The current rig is a line-segment 2D skeleton.
+Verified designated-limb contact also derives a bounded directional recoil pose from attacker velocity, impact intensity and reaction metadata; this response is deterministic, render-only and settles back to the authored pose. Vision QA samples up to eight frames, retaining scene endpoints and prioritizing high-impact contact frames. The AI Director prompt explicitly reinforces the twelve animation principles, readable silhouette and acting intent.
 
-Animation utilities include Bezier trajectory presets, walk/run keyframe cycles, pose/combo presets, onion skin and smear overlays. These are deterministic 2D tools, not neural motion synthesis.
+The rig is still a 2D skeletal line-segment model. Keyframe interpolation and deterministic procedural pose functions create movement. Melee/clash compilation inserts a breakdown pose between drive and contact when there are enough frames in the phase window. `lib/animation-dynamics.ts` samples per-frame velocity, acceleration and shortest-path angular motion to add restrained render-only overlap and bounded squash/stretch; it does not change stored keyframes, IK targets or hitboxes. Contact accents are drawn only after a designated-limb geometric contact test. Smear shapes are gated by actual displacement. `lib/environment-motion.ts` evaluates frictional pushes, ballistic throws and damped bounces from absolute frame age, so scrubbing and export do not depend on accumulated time.
 
-## 4. Combat system
+The character workshop adds saved accent/face/hand styling and actor-specific frame-keyed acting changes. The drawing editor keeps guide, raster PNG and vector ink surfaces independent; vector paths expose editable anchors and cubic Bézier control handles, while raster cels are transparent 960×540 PNG images. Compatible consecutive vector cels are arc-length resampled and interpolated; incompatible drawings remain held to avoid false silhouette morphs. Imported music, dialogue and Foley are embedded in portable project files and indexed in browser-local IndexedDB for autosave recovery.
 
-Beat metadata separates action type, actor, target actor, combatStyle (eight archetypes), reaction, trajectory, contact ratio, impact, VFX and sound. Successful attacks produce target reaction poses unless marked as misses. Procedural fallback reactions prevent neutral target poses from leaving the defender static.
+Environment props use a deterministic swept translational broadphase followed by oriented-box (OBB) SAT contacts. Approximate contact points apply mass/inertia-weighted linear and angular impulses, restitution and friction. Distance and spring constraints capture the current body-center spacing; revolute/weld constraints use shared world-space anchors, and Studio type/body rebinding recalculates constraint geometry to avoid creation impulses. The constraints use bounded iterative position/angle solving; beat-level fracture creates four rectangular debris bodies, and build/break events manage parent/debris lifecycle. This is a compact 2D environment solver, not a general-purpose engine: large rotational sweeps, soft bodies, arbitrary polygon fracture and rigid-body fighter articulation are not implemented. Optical-flow diagnostics use a coarse-to-fine Horn-Schunck field on bounded 640×360 samples; they summarize selected rendered-frame pairs and do not replace full-resolution/all-frame inspection or semantic motion understanding.
 
-Hitbox/hurtbox UI currently uses editable circular diagnostic volumes and an overlay. Motion 2.0 uses `detectCombatContact()` as the actual physical overlap predicate while fitting melee strike poses. The target is braced on the same frame as attacker contact; reaction starts on the following frame. Scene QA checks compiled overlap and meaningful limb/root travel. There is no complete rigid-body solver, polygon/capsule editing, world collision solver or full-body dynamics.
+## 4. Studio UI architecture
 
-VFX cues are rendered as Canvas primitives: speed trail, afterimage, impact burst, block sparks, shockwave, dust, energy aura and slash trail. Each supported cue is covered by a Canvas-mock regression test.
+The redesigned app uses a compact left tool rail, a central stage and work area, a contextual right inspector, and focused editor subpanels. The UI is informed by common animation-editor patterns: selection-driven Inspector (Rive), organized frame/layer timeline (Adobe Animate), and keyed/deformed 2D object animation (Blender Grease Pencil). It is not an imitation of their UI.
 
-## 5. Audio system
+Navigation is limited to the main functions: AI Director, Characters, Assets & Effects, Rig, Combat, Audio and Settings. Cloud Sync/account panels were removed from personal mode.
 
-`lib/audio-cues.ts` turns scene-local SFX cues into absolute film-frame events. `lib/audio-engine.ts` synthesizes procedural SFX with Web Audio. The complete SFX event list is scheduled once against the full-film audio clock (not re-scheduled in every frame iteration).
+## 5. Provider-key contract
 
-Audio Timeline supports one imported music track and one dialogue track for the current browser session. Each has independent volume; SFX uses a separate gain bus. Music/dialogue are mixed during full-film export but remain in component memory and are not serialized into `.stickforge` project files. Re-import after reload.
+| Provider | Browser header | Browser storage |
+|---|---|---|
+| Groq | `x-groq-api-key` | `stickforge-groq-api-key-v1` |
+| OpenRouter | `x-openrouter-api-key` | `stickforge-media-api-keys-v1` |
+| Runway | `x-runway-api-key` | `stickforge-media-api-keys-v1` |
+| ElevenLabs | `x-elevenlabs-api-key` | `stickforge-media-api-keys-v1` |
 
-## 6. Video and sprite-sheet export
+No `STICKFORGE_ACCESS_CODE`, account sign-in, Supabase or server-side provider-secret fallback is used in 2.5.0 personal mode. Model override environment variables are allowed because they are non-secret identifiers.
 
-- Full-film export iterates scenes in order, renders 960×540 logical content into a 1920×1080 backing canvas and targets 24 FPS.
-- WebM uses browser MediaRecorder. MP4 is offered only if the browser supports a known MP4 MediaRecorder MIME type. Actual codecs, pacing and playback must be browser-tested.
-- GIF uses `workers/gif-encoder.worker.ts`, output 480×270 at 12 FPS, silent and maximum 10 seconds.
-- Browser tab must remain visible for video export. Long render jobs are not persisted or resumable.
-- SpriteSheetEditor imports raster sheets, slices a configurable grid and exports each cell as PNG. It does not generate artwork.
+## 6. Deterministic scene and temporal QA
 
-## 7. Project storage and cloud sync
+Scene QA validates normalized beat semantics, target/reaction metadata, strike-limb contact against hurtboxes, camera composition, environment-prop references and repeated action patterns. It now samples the compiled rig at every frame for both actors after keyframe interpolation, IK and foot-lock evaluation. Conservative limits flag frame-to-frame root X/Y jumps and shortest-path joint-angle discontinuities. These rules catch structural/temporal defects; they do not assess acting quality, silhouette appeal, visual taste, motion blur or rendered-pixel fidelity.
 
-### Local project
+## 7. Export
 
-`lib/project-storage.ts` validates, migrates, bounds and recovers localStorage data. `lib/project-file.ts` imports/exports versioned `.stickforge` JSON; `lib/scene-tools.ts` handles scene duplicate/reorder/delete with new IDs and duration recalculation.
+Preview draws at logical 960×540. Full-film export copies to a separate 1920×1080 canvas and calls `captureStream(24)`. The render loop uses elapsed wall-clock deadlines and `requestAnimationFrame` to let the browser composite frames. The requested rate is not a guarantee: device performance, browser throttling and codecs must be measured from the decoded output. The export clock clamps to the final valid frame so a late main-thread wake-up does not stop with the penultimate pose. Imported Foley start frames are scene-local in the editor and translated to film-global offsets at export, using stable scene IDs so reorder operations preserve ownership. Deleted-scene clips remain visible as unassigned session assets until reassigned or removed. Unsupported imported audio is skipped with a warning rather than aborting the entire film.
 
-### Supabase Cloud Sync (optional)
+## 8. Deployment and limitations
 
-Cloud UI is in `components/cloud-sync-panel.tsx`. Server API proxies:
-- `POST /api/cloud/auth`: email/password sign-in/sign-up/logout.
-- `GET /api/cloud/status`: config and cookie-session status.
-- `GET/POST/DELETE /api/cloud/projects`: list/save/delete.
-- `GET /api/cloud/projects/[id]`: fetch one project payload.
-
-`lib/supabase-server.ts` validates HTTPS config, stores access/refresh/expiry in HttpOnly SameSite Strict cookies (Secure in production), refreshes near expiry and rejects cross-origin mutation requests. Supabase REST is called with the signed-in user's access token, not service-role key. `supabase/schema.sql` creates table and RLS policies requiring `auth.uid() = user_id` for CRUD.
-
-Cloud Sync requires owner-supplied `SUPABASE_URL`, `SUPABASE_ANON_KEY`, SQL schema setup and Auth configuration. Contract tests pass but no live Supabase environment has been tested. External audio files are not included in cloud project payloads.
-
-See `docs/SUPABASE_CLOUD_SYNC.md`.
-
-## 8. Security and deploy
-
-- Groq key server only.
-- Production AI routes require a non-placeholder shared `STICKFORGE_ACCESS_CODE`.
-- Shared code is a deployment gate only, not full user auth/rate limiting.
-- Bounded request bodies, strict model allowlist, Zod, sanitized provider errors and upstream timeout are enforced.
-- Groq AI routes use Node runtime, 45s upstream timeout and `maxDuration=60`.
-- Cloud uses same-origin checks, HttpOnly cookies, user-token PostgREST calls and RLS.
-- GitHub Actions runs install, tests, full typecheck and build when dependencies can install.
-
-## 9. Verification status
-
-- `npm test`: 29 deterministic regression suites pass. The source syntax scan covers 58 TypeScript/TSX modules plus one declaration file; `tsc -p tsconfig.core-audit.json --pretty false` passes.
-- Source syntax scan: 58 TS/TSX modules and one declaration file, zero syntax diagnostics.
-- `npx tsc -p tsconfig.core-audit.json --pretty false`: strict isolated core check passes.
-- npm registry timeout prevented lockfile generation and dependency installation. Full Next.js typecheck/build, browser QA, live Groq, live Supabase and live Vercel deployment are unverified.
-- Do not label the release production-verified until `docs/RELEASE_CHECKLIST.md` is completed.
-
-
-## Sprite sheet slicing
-
-`lib/sprite-sheet.ts` calculates pixel-exact row-major cell rectangles. Grid remainder pixels are distributed by integer boundaries so every source pixel belongs to exactly one cell. The UI caps the grid at 256 cells and rejects malformed dimensions and out-of-range selections.
-
-
-## Camera-space composition QA (v2.1.2)
-
-Scene QA samples compiled rig geometry at scene start, midpoint, end and authored contact frames, projects both fighters through the same camera transform as the Canvas renderer, and warns when both remain undersized across most sampled frames. This is deterministic geometry QA, not a substitute for rendered-frame Vision QA or human animation review.
-
-
-## Frame-accurate project persistence and scene cloning (v2.1.3)
-
-Project duration is derived from the sum of scene frame counts at 24 FPS; a valid edit may therefore end on a fractional-second boundary. Persistence and `.stickforge` serialization accept any positive total frame count up to the 60-second cap. This is separate from AI generation, whose API contract remains an integer duration from 8 to 60 seconds; the client normalizes a project duration when starting a new generation and reports the adjustment.
-
-Scene duplication deep-clones the full scene payload before assigning new scene, beat and rig-keyframe IDs. It preserves the source duration and frame coordinates, including camera keys, so editing the copy cannot mutate nested data in the original scene.
-
-
-## Bounded upstream Foley streaming (v2.1.3)
-
-`lib/bounded-response.ts` consumes provider response bodies incrementally, treats Content-Length as an early hint rather than a trusted limit, counts actual streamed bytes, and cancels as soon as the 3 MiB ElevenLabs output cap is crossed. This prevents an oversized upstream body from being fully buffered before validation.
+Vercel hosts the Next.js application and short provider proxy calls. It does not render the full film. Node 22 and Webpack are pinned. The source-only CI/test suite does not replace full dependency-backed typecheck/build, live provider verification, Chrome/Edge export QA or Vercel Preview acceptance. Optical-flow diagnostics are bounded to a 640×360 working grid and selected frame pairs; raster cels are transparent multi-layer PNG paint stacks per actor/frame with cross-fades; vector in-betweening is limited to compatible ordered stroke structures.

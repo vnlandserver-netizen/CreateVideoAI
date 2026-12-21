@@ -1,118 +1,99 @@
-# STICKFORGE AI
+# STICKFORGE AI 2.5.0 — Hybrid Animation, Drawing Stack & 2D Physics
 
-**AI-assisted 2D stick-figure animation studio powered by Groq.**
+STICKFORGE is a browser-based 2D stick-figure action-animation workspace. It turns a fight brief into an editable storyboard, compiles numeric poses into a 2D skeletal rig, previews the sequence on Canvas and exports the film from the browser.
 
-STICKFORGE turns a fight brief into a structured storyboard, asks Groq for numeric poses for both fighters, validates the plan, compiles editable keyframes, previews a 2D Canvas animation, and exports a complete short film from the browser.
+The redesign follows familiar animation-workspace principles: a focused stage, a compact tool rail, context-sensitive settings, and a timeline-first workflow. It takes workflow inspiration from Rive's selection Inspector and timeline, Adobe Animate's layer/frame organization, and Blender Grease Pencil's keyframe and cut-out animation concepts. It does not copy their product UI or protected assets.
 
-The visual direction learns from broad 2D action-animation craft: clear silhouettes, readable staging, fast timing, anticipation, smear frames, contact, follow-through and environmental interaction. STICKFORGE uses original characters and assets. Do not copy Alan Becker's characters, scenes, logos, assets or distinctive protected expression.
+## Current release
 
-## Release
+- **Version:** `2.5.0`
+- **Runtime:** Next.js `16.5.3`, React `19.2.0`, TypeScript, Node.js `22.x`.
+- **AI director:** Groq Chat Completions. One structured planning completion per generation; not multiple autonomous agents.
+- **Optional media tools:** OpenRouter image generation/editing and eight-frame rendered-frame Vision QA with 640×360 coarse-to-fine Horn-Schunck optical-flow diagnostics; Runway video generation; ElevenLabs Foley/SFX.
+- **Animation:** Canvas 2D skeletal rig, 13-channel pose snapshots, two-bone IK, keyframes, generated breakdown poses, secondary dynamics, actor-isolated vector/raster drawing, editable vector anchors and Bézier handles, pressure-aware strokes, multi-layer raster PNG cels, vector in-betweening, raster cross-fades and frame-keyed character acting.
+- **Combat and cinematic tools:** verified-contact recoil, deterministic environment OBB/SAT contacts with swept translational CCD, linear/angular impulses, distance/spring/hinge/weld joints with anchor-safe Studio creation/rebinding across the full validated stage range and four-piece fracture lifecycle, beat-aware editable camera coverage and optical-flow-assisted Vision QA.
+- **Project:** browser autosave, `.stickforge` import/export, portable embedded music/dialogue/Foley, IndexedDB-backed local audio recovery, legacy migration, scene management and Undo/Redo.
+- **Export:** full-film WebM; MP4 only when supported by the browser's MediaRecorder; short GIF preview. Actual cadence and A/V sync remain browser/device acceptance checks.
 
-- **Version:** `2.1.3`
-- **Framework:** Next.js 16.5.3 App Router, React 19.2.0, TypeScript.
-- **AI providers:** Groq Chat Completions for story/choreography; OpenRouter Gemini for image generation/editing and rendered-frame Vision QA; Runway for video generation; ElevenLabs for Foley/SFX. All credentials are server-side. Default Groq model: `openai/gpt-oss-20b` (the slug does not require an OpenAI API key).
-- **Animation:** Canvas 2D skeletal rig, 13-channel pose snapshots, two-bone IK, foot pins, keyframes, Bezier motion, onion skin, smear frames, proportions and walk/run cycles.
-- **Combat / Motion 2.1.x:** actor/target choreography, eight combat styles, six-phase motion compilation, lead-limb-specific hitbox/hurtbox contact fitting, progressive frame-by-frame recoil/launch, parabolic airborne travel, IK-based landing, facing-aware rig geometry, automatic world-space foot planting, and aerial-combo continuity across short gaps/simultaneous clashes.
-- **AI tools:** story/choreography generation, multi-perspective Groq scene review, OpenRouter rendered-frame Vision QA, deterministic engine QA (including camera-space fighter readability) and single-beat regeneration.
-- **Media routes:** `/api/media/image` and `/api/media/vision` use OpenRouter; `/api/media/video` uses asynchronous Runway tasks; `/api/media/sound` uses ElevenLabs. All provider keys remain server-side.
-- **Audio:** frame-indexed procedural combat SFX, ElevenLabs-generated Foley clips, plus session-only imported music and dialogue tracks with individual volume controls.
-- **Project:** local autosave, portable `.stickforge` files, scene duplicate/reorder/delete, Undo/Redo, optional Supabase Cloud Sync.
-- **Export:** full-film WebM; MP4 when MediaRecorder supports an MP4 codec; animated GIF preview up to 10 seconds.
-- **Sprite tools:** pixel-exact row/column slicing, preserves non-divisible image edges, maximum 256 cells and 32 megapixels.
 
-> **Verification caveat (v2.1.3):** 29 deterministic regression suites (including project persistence, deep scene-clone, duration-contract, and bounded ElevenLabs-stream regressions), source syntax checks (58 TS/TSX modules plus one declaration file) and strict isolated core TypeScript check pass. The full Next.js typecheck/build, browser playback QA, live Groq, Supabase and Vercel verification are not claimed because dependencies could not be installed: npm registry DNS returned `EAI_AGAIN`. See `AUDIT_REPORT.md`, `docs/RELEASE_CHECKLIST.md` and `docs/VERCEL_DEPLOYMENT.md`.
 
-## What the AI actually does
+## 2.5.0 multi-layer drawing, constraints and motion-analysis upgrade
 
-### Generation
+- Added a multi-layer raster paint stack per actor/frame with ordering, visibility, opacity and transparent 960×540 PNG surfaces. Stylus pressure is retained for vector freehand strokes and raster brush width; mouse input has a stable fallback.
+- Added deterministic raster-layer cross-fades between keyed exposures, explicit blank exposures and portable layer persistence. This is a cross-dissolve rather than a pixel-morph or AI in-between.
+- Added swept translational CCD before the OBB/SAT contact solver; added distance, spring, revolute and weld constraints with damping and bounded iterative solving. Studio joint creation/type/body rebinding now recaptures valid spacing or shared anchors without an initial positional impulse.
+- Added beat-level fracture actions that create four independently simulated debris pieces, and corrected lifecycle handling when fracture is the first event.
+- Increased optical-flow analysis to a 640×360 working grid. This remains selected-frame diagnostics rather than native-resolution, all-frame tracking.
+- Preserved user vector/raster cels, acting keys and compatible environment joints during AI scene regeneration; invalid joints are dropped with a visible notice.
+- Fixed source typing issues in EnvironmentJoint imports, IndexedDB audio restoration narrowing and Float32Array backing-store handling. Corrected import-graph handling of scoped packages and updated Canvas test mocks.
+- Added Playwright acceptance tests and GitHub Actions Chromium/Edge jobs. They are configured but not locally run because npm dependency installation failed with registry DNS `EAI_AGAIN`.
+- Verification: all 46 `npm test` stages pass; syntax scan covers 70 TypeScript/TSX modules plus one declaration file; import graph covers 120 modules and 158 local imports with zero unresolved paths; isolated strict core TypeScript audit passes. Full app typecheck/build and live browser/provider/deployment checks remain unverified because dependencies are unavailable in this runtime.
 
-The app makes one Groq generation request with a multi-role director prompt. This is not a group of five independent agents. The model returns a strict structured storyboard with an explicit combat archetype for every beat. Separate media routes handle image generation/editing, video generation, Foley and rendered-frame Vision QA. Each beat includes an actor, target, action, movement, reaction, contact ratio, impact, VFX/SFX cues and numeric `actorPose`/`targetPose` snapshots. Each rig pose contains 13 numeric channels.
+## 2.3.1 combat dynamics and visual QA upgrade
 
-The server validates the response with Zod and normalizes scene/beat duration and timeline constraints. The browser compiler converts each action into six chronological phases: anticipation, wind-up, drive, contact, follow-through and recovery. It applies hitbox/hurtbox contact fitting, holds the target in a brace at the contact frame, then starts recoil on the following frame. Eight combat styles are supported: martial arts, speedster, aerial, heavy, weapon, energy, tactical and environmental. Older projects without numeric poses remain importable through deterministic fallback poses. Groq plans story and editable motion data; OpenRouter generates/edits images and reviews rendered frames; Runway handles provider-based video generation; the local rig engine draws its own editable 2D animation.
+- Added a deterministic, bounded render-only impact response after a designated hand/foot produces verified geometric contact. Recoil uses attacker velocity, impact intensity and reaction type; it settles back to the authored pose and never changes saved keyframes or collision volumes.
+- Expanded rendered-frame Vision QA from five to eight ordered samples. Samples retain scene endpoints, prioritize high-impact contact frames and use deterministic temporal coverage. Generated-video review now samples up to eight actual decoded frames.
+- Updated the AI animation and combat briefs to explicitly cover the twelve animation principles, silhouette readability, acting intent, weight transfer, impact compression and recovery.
+- Added regression tests for impact reaction bounds/settling and visual-QA frame selection.
 
-### AI review and shot revision
+## 2.3.0 pose-to-pose and motion-dynamics upgrade
 
-- **AI scene review:** four independent Groq review calls run in parallel for staging/continuity, combat choreography, timing/pose readability, and camera/visual direction. Partial success is accepted; issues are deduplicated and merged by severity.
-- **Single-shot regeneration:** regenerates one selected beat while preserving its beat ID and exact frame window; neighboring beats are sent as continuity context.
-- **Whole-scene regeneration:** existing scene-level regeneration remains available.
-- **Engine QA:** deterministic code checks timing, attack/reaction pairs, contact, continuity, variety, VFX and audio metadata. This checks structured scene data, not rendered pixels.
+- Added a distinct generated breakdown pose between drive and contact for melee/clash beats. The compiler preserves the original contact frame and keeps generated poses inside the rig editor's joint/deformation limits.
+- Added `lib/animation-dynamics.ts` for per-frame velocity, acceleration, shortest-path angular velocity, restrained secondary overlap, bounded squash/stretch and contact envelopes. These additions are render-only and do not mutate saved keyframes, IK targets or combat hitboxes.
+- Added localized contact flash/shards only when the designated striking hand/foot passes the geometric combat-contact check at the contact pulse.
+- Reworked smear accents into speed-gated tapered shapes; slow movement no longer receives permanent speed lines.
+- Replaced generic environment-prop offsets with deterministic frame-based push friction, ballistic throw arcs with damped bounce and damped bounce motion. Preview scrubbing and export use the same pure evaluator.
+- Added regression coverage for dynamics, contact rendering, breakdown ordering and persistent prop motion.
 
-## Implemented features
+## 2.2.4 logic and temporal QA
+- Added per-frame Scene QA for both fighters after keyframe interpolation and rig evaluation, including manual keyframes, IK and foot-lock transitions. Large adjacent-frame root or joint discontinuities are reported with the frame and measured delta.
+- Corrected landing recoil so horizontal travel is not applied twice, and removed duplicate easing during foot-lock release.
+- Preserved an explicitly authored punch/kick when the same action breaks or pushes an environment prop; pure environment beats retain their separate interaction choreography.
+- Added a default-film regression over four scenes, 480 frames, 28 beats and 13 designated-limb physical contacts. The 100/100 result is deterministic structural QA only; it is not an aesthetic score or an Alan Becker quality equivalence.
 
-### Animation and rigging
+## 2.2.2 audit fixes
+- Bound the combined Runway prompt and selected-scene continuity context to the provider's 1,000 UTF-16 code-unit limit. The user-authored prompt takes priority; scene context is shortened safely without splitting a surrogate pair. The UI and server enforce the same limit.
+- Fixed rendered-frame Vision QA to send the browser-local OpenRouter key in the required request header.
+- Corrected Foley timing so scene-local clip positions are translated to the current global film frame after scene reorder.
+- Kept Foley assets from deleted scenes visible as unassigned clips with an explicit recovery action.
+- Made malformed/unsupported imported audio tracks skippable with a visible warning instead of aborting the entire film export.
+- Fixed late export-loop scheduling so the final valid timeline frame is rendered before the recording stops.
+- Updated the export-contract test to inspect the current bounded frame-mapping helper rather than obsolete inline arithmetic; added dedicated Runway prompt and export-timing regression suites.
 
-- Original VECTOR and RAZE character rigs.
-- Root, head, torso, bilateral upper-arm/forearm and thigh/shin controls.
-- Direct canvas joint manipulation, two-bone IK, foot locks and joint bounds.
-- Keyframe multi-select, copy/paste, group retiming, easing, Undo/Redo.
-- Motion paths and cubic Bezier trajectories.
-- Onion skin, generated smear-frame overlays, character proportion controls, visible root-local squash/stretch and overlapping-action interpolation with delayed torso/limb/head response.
-- Walk/run cycle presets and reusable pose/combo presets.
+## 2.2.1 changes
+- Added bounded upstream JSON parsing for Groq, OpenRouter and Runway responses, with provider-specific byte limits.
+- Limited Vision QA to five ordered, unique frames, matching the editor sampling path.
+- Corrected media-panel API-key instructions to match browser-local Settings storage. Groq placeholders are rejected by both the Settings indicator/save action and the server validator.
+- Added request/response stream-cancellation regression tests.
 
-### Motion 2.1 and combat choreography
+## 2.2.0 redesign and personal-use changes
+- Rebuilt the studio UI around a central stage, compact navigation, contextual inspector and focused Settings.
+- Removed Supabase Cloud Sync, account registration/sign-in, cloud proxy routes, SQL/RLS setup and the shared `STICKFORGE_ACCESS_CODE` gate.
+- Added personal API-key settings for Groq plus optional OpenRouter, Runway and ElevenLabs providers.
+- Keys are stored in this browser's `localStorage`, excluded from project autosaves and `.stickforge` files, and sent only in provider-specific request headers to the same-origin API routes. They are not returned or saved by the server. Anyone controlling this browser profile can still inspect them; do not use this on a shared device.
+- Media API routes do not fall back to server-side billable provider keys. A public deployment therefore cannot spend the owner's provider quota merely because a visitor opens the page.
+- Improved default storyboard choreography, guard poses and movement-family classification to reduce T-pose openings and false clash classification of simultaneous stance/reset beats.
+- Updated the WebM export loop to request 24 FPS capture and render from an elapsed-time clock. This is a requested capture cadence, not proof that every browser/device will sustain 24 FPS.
 
-- Six-phase action compiler: anticipation, wind-up, drive, contact, follow-through and recovery.
-- Eight combat archetypes with distinct preparation and follow-through: martial arts, speedster, aerial, heavy, weapon, energy, tactical and environmental.
-- Physical melee contact fitting uses the same hitbox/hurtbox detector as combat diagnostics.
-- Target brace is keyed at the exact contact frame; recoil begins on the next frame.
-- Initial VECTOR/RAZE staging is tighter, with visible root/limb travel and foot planting.
-- Engine QA checks physical overlap at contact, minimum beat timing, approach/retreat root travel, missing long-scene camera plans, shot variety, continuity and repeated beats.
-- Approach/retreat are verified at compiler output level to produce opposite root travel while preserving grounded altitude; legacy target-landing foot anchors are regenerated instead of freezing stale positions.
-- Planned-pose comparison treats missing optional squash/stretch fields as neutral scale, preventing NaN from silently rejecting valid legacy/AI poses.
+## API key setup
 
-### Combat and VFX
+1. Start the app and open **Settings → Groq API**.
+2. Paste your personal Groq key, choose **Verify key**, then **Save key**.
+3. Optional: add OpenRouter for image generation/visual QA, Runway for video generation, or ElevenLabs for Foley. Save only the providers you use.
+4. The demo project and local editing remain usable without an AI key; AI generation needs a valid Groq key and sufficient provider quota.
 
-- Actor/target roles, attack/defense/movement/clash categories and target reaction poses.
-- Diagnostic hitbox/hurtbox volumes, contact-point detection and knockback poses.
-- Editable hit/hurt radii and combat-zone overlay.
-- Combo presets and beat insertion into the current scene.
-- Procedural Canvas effects: speed trail, afterimage, impact burst, block sparks, shockwave, dust, energy aura and slash trail.
-- VFX are procedural Canvas primitives, not an extensive hand-drawn sprite library.
+Provider key pages:
+- Groq: https://console.groq.com/keys
+- OpenRouter: https://openrouter.ai/keys
+- Runway: https://dev.runwayml.com/
+- ElevenLabs: https://elevenlabs.io/app/settings/api-keys
 
-### Audio and video
+**Storage/security note:** `localStorage` is convenient, not a hardware-backed secret vault. A malicious browser extension, same-origin script injection or anyone with access to your browser profile may read these keys. Use a personal trusted browser profile, rotate a key if exposed, and never commit it to source control. No shared access code or account is required in personal-use mode.
 
-- Frame-indexed generated combat SFX are scheduled against the full-film audio clock.
-- Import one music track and one dialogue track; set individual gain and master SFX gain.
-- Imported audio is held in browser session memory. Re-import after reload; external audio is not embedded into `.stickforge` files.
-- Full storyboard export in scene order at a 1920×1080 output canvas and intended 24 FPS.
-- WebM via browser MediaRecorder. MP4 is offered only when the browser reports a supported MP4 recorder codec.
-- GIF uses a worker-based encoder, 480×270, 12 FPS, silent, maximum 10 seconds. LZW code-width transitions are covered by a deterministic boundary fixture independently decoded during audit.
-- Keep the browser tab visible during video export. Browser throttling, codecs, available memory and device performance affect output.
-- No server-side/background render queue is included. Long or unattended renders need an external worker/queue service.
-
-### Sprite sheet tools
-
-- Import PNG/JPEG/WebP/GIF raster sprite sheets (12 MiB file, 32 megapixel and 16,384 px dimension limits).
-- Slice configurable grids of up to 256 cells; pixel-exact boundaries preserve right/bottom remainder pixels.
-- Clamp selection after grid edits, preview cells and export individual PNG frames.
-- This is a slicer/import tool, not an AI sprite generator or full frame-by-frame drawing editor.
-
-### Projects and Cloud Sync
-
-- Local autosave with corruption recovery, schema validation and project-size limits.
-- Portable, versioned `.stickforge` import/export with legacy v0.x migration.
-- Scene create/duplicate/reorder/delete, safe IDs, duration recalculation and Undo/Redo.
-- Optional Supabase Cloud Sync using email/password auth and user-scoped Row Level Security.
-- Cloud Sync is disabled unless `SUPABASE_URL` and `SUPABASE_ANON_KEY` are configured and `supabase/schema.sql` is applied. No service-role key is required or accepted.
-
-## Requirements
-
-- Node.js `22.x` is pinned in `package.json`, `.nvmrc` and GitHub Actions to keep Vercel and local builds aligned.
-- npm 10 or newer.
-- Groq API key for AI generation. Demo storyboard and editing can be used without Groq.
-- Modern desktop Chrome or Edge recommended for rendering.
-- Optional Supabase project for Cloud Sync.
-
-## Local setup — Windows PowerShell
+## Local development — Windows PowerShell
 
 ```powershell
-# Install exact dependency versions and generate package-lock.json.
 npm install
-
-# Create local environment file.
-Copy-Item .env.example .env.local
-
-# Edit .env.local, then validate the project.
 npm test
 npm run typecheck
 npm run build
@@ -121,94 +102,68 @@ npm run dev
 
 Open `http://localhost:3000`.
 
-Example `.env.local`:
+No provider API key is required at build time. There are optional non-secret model override variables:
 
 ```env
-GROQ_API_KEY=gsk_your_real_key
 GROQ_MODEL=openai/gpt-oss-20b
-STICKFORGE_ACCESS_CODE=use_a_random_secret_at_least_32_chars
-
-# Image generation, image editing and Vision QA (one key for both Gemini models)
-OPENROUTER_API_KEY=replace_with_your_openrouter_key
 OPENROUTER_IMAGE_MODEL=google/gemini-nano-banana-3
 OPENROUTER_VISION_MODEL=google/gemini-3.6-flash
-
-
-# Optional media providers: generated video and Foley
-RUNWAYML_API_SECRET=your_runway_secret
-ELEVENLABS_API_KEY=your_elevenlabs_key
-
-# Optional Cloud Sync
-SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_ANON_KEY=your_supabase_anon_key
 ```
 
-Never commit `.env.local`. Keep `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `RUNWAYML_API_SECRET` and `ELEVENLABS_API_KEY` server-side; never prefix provider secrets with `NEXT_PUBLIC_`. Create the OpenRouter key at https://openrouter.ai/keys. OpenRouter routes image generation/editing to Gemini Nano Banana 3 and visual QA to Gemini 3.6 Flash by default. Nano Banana 3 supports reference-image editing and the OpenRouter endpoint exposes native `background` modes (`auto`, `opaque`, `transparent`). The Groq-hosted `openai/gpt-oss-20b` model slug does not require an OpenAI API key. The access code is a shared deployment gate, not a full multi-user identity system. Use a long random value and keep it private.
+Do not put provider API keys in `.env`, `NEXT_PUBLIC_*`, source files, project exports or Git. Enter keys in the app's Settings panel instead.
 
-### Supabase Cloud Sync setup
+## Vercel deployment
 
-1. Create a Supabase project.
-2. Copy the Project URL and anon/public key to `SUPABASE_URL` and `SUPABASE_ANON_KEY` in local/Vercel server environment variables.
-3. Run `supabase/schema.sql` in the Supabase SQL Editor. It creates `stickforge_projects` and user-scoped RLS policies.
-4. Configure Supabase Auth email/password provider and the allowed Site URL/redirect settings for your domain.
-5. Redeploy after setting environment variables.
-6. Open the Cloud Sync panel, sign up or sign in, then save a project.
+- Root Directory: `.`
+- Framework: Next.js
+- Node.js: `22.x`
+- Install: `npm install --no-audit --no-fund`
+- Build: `npm run build`
+- No access code, account provider or secret environment variables are required for personal mode.
+- Optional model override environment variables are listed above; they are model identifiers, not credentials.
 
-The Supabase anon key is designed to be public by Supabase, but STICKFORGE keeps it server-side. Never put a service-role key in this application. RLS is mandatory. Cloud API requests use same-origin checks, HttpOnly cookies, bounded payload validation and the signed-in user's access token. Live Supabase configuration has not been tested in this release environment.
+After deploying, enter your own provider keys in Settings in the browser you use. If the URL is public, other visitors can load the app and use it with their own keys. Their browser does not receive your localStorage data. Do not configure your personal provider keys as server environment variables on a public deployment.
 
-More details: `docs/SUPABASE_CLOUD_SYNC.md`.
+## Important limitations
 
-## Useful commands
+- The rig remains a 2D line-segment skeletal model; arbitrary mesh deformation, topology retargeting and a complete hand-drawn cel workflow are not implemented.
+- Compatible vector cels use editable path interpolation. Raster cels cross-fade across keyed exposures; they are not optical-flow-warped or pixel-morphed. Unrelated vector silhouettes remain held rather than being forced into a false correspondence.
+- Raster paint has independent transparent layers, visibility, opacity, reorder and stylus pressure. Texture brushes, masks, alpha-lock and advanced blend modes are not implemented.
+- Environment physics includes swept translational CCD, OBB/SAT contacts, angular impulses, friction, distance/spring/revolute/weld constraints and four-piece debris fracture. The CCD does not fully sweep large rotations; the solver is not Box2D; shards are four rectangular debris bodies rather than arbitrary polygon fracture; soft bodies and articulated fighter rigid-body constraints are not implemented.
+- Optical flow uses a bounded 640×360 working grid and selected frame pairs. It provides motion-vector diagnostics, not full-resolution all-frame tracking or semantic movement understanding.
+- Local autosave audio depends on IndexedDB retention. Portable `.stickforge` files embed audio and should be kept as backups.
+- Browser rendering depends on device performance, background-tab throttling and codec support. Actual decoded frame cadence and A/V sync must be verified in Chrome/Edge.
+- Runway/ElevenLabs/OpenRouter features require the user's own accounts, API keys and quotas. No live provider call or Vercel deployment is claimed by a source-only audit.
 
-| Command | Purpose |
-|---|---|
-| `npm run dev` | Local development server |
-| `npm test` | All 29 deterministic regression suites |
-| `npm run test:ai-review` | Multi-perspective AI review contract |
-| `npm run test:cloud-sync` | Cloud config, cookies, origin and RLS contract tests |
-| `npm run test:audio-engine` | Frame-accurate SFX scheduling tests |
-| `npm run test:scene-quality` | Deterministic engine QA tests |
-| `npm run test:sprite-sheet` | Sprite grid geometry and edge-pixel coverage tests |
-| `npm run typecheck` | Full TypeScript check; requires installed dependencies |
-| `npm run build` | Next.js production build |
-| `npm run check` | Tests + full typecheck + production build |
+## Quality verification
 
-## GitHub and Vercel deployment
+Run:
 
-See [`docs/VERCEL_DEPLOYMENT.md`](docs/VERCEL_DEPLOYMENT.md) for the exact project settings and troubleshooting flow.
-
-1. On a machine with npm registry access, run `npm install`. This repository source archive currently has no generated `package-lock.json` because npm registry DNS was unavailable in the authoring environment.
-2. Commit the generated `package-lock.json`. CI uses `npm ci` when the lockfile exists. Vercel uses the explicit `npm install --no-audit --no-fund` command in `vercel.json`; npm reads the committed `package-lock.json` when present.
-3. Run `npm test`, `npm run typecheck`, `npm run build` locally.
-4. Push to GitHub. `.github/workflows/ci.yml` runs install, tests, whole-app typecheck and production build.
-5. Import the repository in Vercel with Root Directory `.`. `vercel.json` pins the Next.js framework, npm install command and `npm run build`.
-6. Configure `GROQ_API_KEY`, `OPENROUTER_API_KEY`, and `STICKFORGE_ACCESS_CODE` in Vercel Environment Variables. Add `RUNWAYML_API_SECRET` for generated video and `ELEVENLABS_API_KEY` for Foley. For Cloud Sync, also configure `SUPABASE_URL` and `SUPABASE_ANON_KEY` and apply the SQL schema.
-7. Redeploy after environment variable changes. Follow `docs/RELEASE_CHECKLIST.md` before promoting to Production.
-
-Groq generation/review routes run in Node.js with a 45-second upstream timeout and Vercel `maxDuration=60`. Video rendering is browser-side; do not run full film rendering inside a Vercel Function.
-
-## Repository structure
-
-```text
-app/
-  api/                 # Groq generation, review, regeneration, health, Supabase proxy
-components/             # Studio, rig editor, preview, audio, sprite-sheet, cloud UI
-lib/                    # AI schemas, rig/combat/audio/project/cloud engine modules
-workers/                # GIF encoder worker
-supabase/               # SQL schema and RLS policies
-docs/                   # Architecture, project format, release and cloud setup
-scripts/                # Deterministic regression suites
-AGENT.md                # Long-term project handover for AI coding agents
-TASK.md                 # Completed/in-progress/next work register
-CHANGELOG.md             # Release history
-AUDIT_REPORT.md          # Verification evidence and remaining limitations
+```powershell
+npm test
+npm run typecheck
+npm run build
+# after a successful production build and browser install:
+npx playwright install chromium msedge
+npm run test:e2e
 ```
 
-## Design and safety principles
+The `npm test` suite contains deterministic source, motion, rig, storage, project-file, camera, environment, media and export-contract checks. A passing suite is not a substitute for Chrome/Edge playback/export tests or a real production deployment. See:
+- `AUDIT_REPORT.md` — current audit evidence and caveats.
+- `TASK.md` — current work register.
+- `docs/ARCHITECTURE.md` — active architecture.
+- `docs/RELEASE_CHECKLIST.md` — browser and production acceptance.
+- `docs/VERCEL_DEPLOYMENT.md` — deployment settings.
 
-- Groq secrets and Supabase user sessions remain server-side.
-- Never put secrets in `NEXT_PUBLIC_*`, source files or project exports.
-- Validate every AI response and imported project before use.
-- Keep animation rendering deterministic and editable; never treat generated prose as executable code.
-- Preserve original characters and assets; do not copy protected characters, scenes, logos or distinctive protected expression.
-- Do not claim full production readiness until dependency-backed build, browser QA, live Groq and Vercel Preview tests pass.
+## Design references
+
+- Rive Inspector: https://rive.mintlify.dev/docs/editor/interface-overview/inspector
+- Rive Timeline: https://github.com/rive-app/help-center/blob/master/editor/animate-mode/timeline.md
+- Adobe Animate Timeline: https://helpx.adobe.com/animate/desktop/workspace-and-workflow/timeline.html
+- Blender Grease Pencil animation: https://docs.blender.org/manual/en/5.0/grease_pencil/animation/introduction.html
+
+## Project media portability in 2.5.0
+
+- Imported music, dialogue and Foley binaries are stored in IndexedDB for browser autosaves; the compact localStorage snapshot retains only metadata. If IndexedDB is cleared, re-open a portable project file or re-import the source audio.
+- Portable `.stickforge` exports embed audio binaries so projects can be moved to another browser or computer. Each embedded base64 asset is capped at 16 MiB and all embedded audio base64 data together is capped at 96 MiB; the total project payload is capped at 112 MiB.
+- Raster drawing uses independent transparent 960×540 PNG layers per actor/frame with pressure-aware brush input and deterministic layer cross-fades. Vector paths retain editable anchors and Bézier handles; compatible vector drawings between keyed frames are interpolated. Raster cross-fade is not a pixel-morph or optical-flow warp.
