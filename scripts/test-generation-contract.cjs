@@ -22,14 +22,15 @@ assert.match(preview, /prop.type === "cursor"/, "Canvas renderer must draw physi
 assert.match(preview, /prop.type === "selection"/, "Canvas renderer must draw selection-marquee props");
 assert.match(route, /buildDirectorSkillBrief\(directorSkills\)/, "Generation must apply the selected director skill packs");
 assert.match(preview, /applyCameraTransform\(ctx, camera, frame\)/, "Camera keys must be applied by the renderer");
-assert.match(preview, /drawEnvironmentProps\(ctx, environmentProps, beats, activeBeatRaw, frame, keyframes, characterProportions\)/, "Environment interactions must use the actor pose at contact time");
+assert.match(preview, /drawEnvironmentProps\(ctx, environmentProps, beats, activeBeatRaw, frame, keyframes, characterProportions, environmentJoints\)/, "Environment interactions must use the actor pose at contact time");
 assert.match(preview, /getPropActionDirection\(actorPoseAtContact\.rootX, propCenterX\)/, "Push and throw direction must be relative to the acting character, not screen center");
 assert.match(studio, /cameraKeyframes=\{activeScene\?\.cameraKeyframes\}/, "Live preview must receive the active scene camera plan");
 assert.match(route, /actor: \{ type: "string", enum: \["vector", "raze"\] \}/, "New AI generations must assign one primary acting fighter; legacy actor=both remains a migration-only format.");
 assert.match(route, /These are actual rig values consumed by the engine/, "The director prompt must instruct the model to emit executable rig data");
 assert.match(route, /never use actor=both in newly generated output/i, "The system prompt must match the single-primary-actor schema");
 assert.match(engine, /beat\.actorPose \? applyPlannedPose\(heuristic, beat\.actorPose\)/, "AI actor poses must be consumed by the keyframe compiler before physical contact fitting");
-assert.match(engine, /beat\.targetPose \? applyPlannedPose\(heuristicResponse, beat\.targetPose\)/, "AI target reaction poses must be consumed by the keyframe compiler");
+assert.match(engine, /beat\.targetPose\s*\n?\s*\?\s*\{[\s\S]*?applyPlannedPose\(heuristicResponse, beat\.targetPose\)/, "AI target reaction poses must be consumed by the keyframe compiler");
+assert.match(engine, /const horizontalProgressRoot = reactionStep\.rootX;[\s\S]*?reactionStep\.rootX = horizontalProgressRoot;/, "Landing blend must not apply horizontal recoil progress twice and create a one-frame teleport");
 assert.match(route, /combatStyle: \{ type: "string", enum: \["martial-arts", "speedster", "aerial", "heavy", "weapon", "energy", "tactical", "environmental"\] \}/, "AI generation must assign an explicit combat archetype");
 assert.match(route, /Do not repeat the same attack geometry/, "AI combat brief must require variation in action geometry");
 assert.match(preview, /drawVfxCue\(ctx, cue/, "Canvas renderer must actually dispatch the generated VFX cues");
@@ -38,12 +39,18 @@ assert.match(studio, /exportScenes\.map\(\(item\) => item\.scene\)/, "Full-film 
 assert.match(studio, /scheduleCombatAudio\(audioBus, audioEvents, 24, 0\.05\)/, "The full audio timeline must be scheduled once against the audio clock");
 assert.doesNotMatch(studio, /scheduleCombatAudio\(audioBus, frameAudioEvents/, "Do not reschedule absolute frame offsets from inside the render loop");
 assert.match(studio, /exportCanvas\.captureStream\(24\)/, "video capture must use a stable 24 FPS media clock to preserve audio synchronization");
-assert.match(studio, /dueFrame = Math\.min\(filmFrames, Math\.floor\(\(performance\.now\(\) - exportClockStart\) \/ frameDurationMs\)\)/, "the render loop must follow the 24 FPS wall clock and catch up when rendering is late");
+assert.match(studio, /getDueExportFrame\(performance\.now\(\) - exportClockStart, frameDurationMs, filmFrames\)/, "the render loop must use the bounded 24 FPS wall-clock frame mapper and catch up when rendering is late");
 assert.match(studio, /skippedFrames \+= dueFrame - absoluteFrame/, "late rendering must skip overdue frames instead of stretching playback duration");
-assert.match(studio, /await new Promise<void>\(\(resolve\) => window\.setTimeout\(resolve, Math\.max\(0, waitMs\)\)\)/, "the export loop must yield to the browser even when rendering misses its frame deadline");
+const exportTiming = fs.readFileSync(path.join(root, "lib/video-export-timing.ts"), "utf8");
+assert.match(exportTiming, /Math\.min\(filmFrames - 1/, "delayed rendering must still render the final valid timeline frame");
+assert.match(studio, /await new Promise<void>\(\(resolve\) => window\.requestAnimationFrame\(\(\) => resolve\(\)\)\)/, "the export loop must yield to the browser compositor after painting a frame");
+assert.match(studio, /const waitMs = nextFrameDeadline - performance\.now\(\)/, "the export loop must wait only for the remainder of its wall-clock frame slot");
+assert.match(studio, /renderAnimationFrameToCanvas\(renderCanvas, localFrame/, "the export must render at the logical 960×540 stage resolution");
+assert.match(studio, /drawImage\(renderCanvas, 0, 0, exportCanvas\.width, exportCanvas\.height\)/, "the output canvas must upscale the rendered stage to 1920×1080");
 assert.doesNotMatch(studio, /captureStream\(0\)|requestFrame\(\)/, "manual canvas frame timestamps must not drift away from the audio timeline under render load");
 
-assert.match(engine, /hasVisiblePoseChange\(targetCurrent, plannedResponse\)/, "a neutral AI target pose must not erase the generated physical reaction");
+assert.match(engine, /hasVisiblePoseChange\(DEFAULT_RIG_POSES\[targetActor\], beat\.targetPose\)/, "AI target reaction snapshots must be judged against the neutral rig, not the seeded guard pose");
+assert.match(engine, /aiTargetPoseIsMeaningful \? plannedResponse : heuristicResponse/, "a neutral AI target snapshot must preserve the deterministic physical reaction fallback");
 assert.match(preview, /getRigGeometry\(attackerPose, attackerId, characterProportions\?\.\[attackerId\]\)/, "VFX contact points must use actual rig geometry");
 assert.match(preview, /closestDistance/, "VFX contact placement must choose the nearest attacker/target body points");
 assert.doesNotMatch(preview, /if \(isDash\) drawSpeedTrail/, "speed trails must be driven by explicit normalized VFX cues only");
@@ -62,7 +69,13 @@ assert.match(regenBeatRoute, /cameraKeyframes: scene\.cameraKeyframes \?\? \[\]/
 assert.doesNotMatch(regenBeatRoute, /original\.actor === "vector" \? "raze" : "vector"/, "shot regeneration must not validate against the old actor after switching attacker");
 assert.match(preview, /evaluateRigPose\(keyframes, "vector", ghostFrame, characterProportions\?\.vector\)/, "onion-skin VECTOR poses must use current proportions and foot-lock geometry");
 assert.match(preview, /evaluateRigPose\(keyframes, "raze", ghostFrame, characterProportions\?\.raze\)/, "onion-skin RAZE poses must use current proportions and foot-lock geometry");
-assert.match(studio, /speed, characterProportions\]\);/, "character proportion edits must trigger project autosave");
+assert.match(studio, /speed, characterProportions, characterLooks, musicTrack, dialogueTrack, foleyTracks\]\);/, "character appearance and imported audio metadata edits must trigger project autosave");
+assert.match(studio, /Auto cinematic coverage/, "Director UI must expose beat-aware camera planning");
+assert.match(studio, /FrameDrawingEditor/, "Character workshop must expose the integrated frame drawing editor");
+assert.match(studio, /FACE DESIGN/, "Character workshop must expose face design controls");
+assert.match(studio, /HAND DESIGN/, "Character workshop must expose hand design controls");
+assert.match(studio, /drawingCels/, "frame-by-frame drawing cels must be part of the persisted storyboard");
+assert.match(studio, /setCharacterLooks\(\{ vector: \{ \.\.\.DEFAULT_CHARACTER_LOOKS\.vector \}, raze: \{ \.\.\.DEFAULT_CHARACTER_LOOKS\.raze \} \}\)/, "loading the demo must reset custom appearance settings");
 
 
 const reviewSchemas = fs.readFileSync(path.join(root, "lib/ai-scene-schemas.ts"), "utf8");

@@ -60,7 +60,10 @@ assert.equal(engine.applyEasing(0, "ease-in-out"), 0, "easing should preserve th
 assert.equal(engine.applyEasing(1, "ease-in-out"), 1, "easing should preserve the end boundary");
 const clamped = engine.updatePoseValue(base, "rootX", 9999);
 assert.equal(clamped.rootX, 880, "root X should stay inside the canvas editor bounds");
-assert.equal(engine.updatePoseValue(base, "leftUpperArm", 999).leftUpperArm, 160, "joint values should respect rig slider bounds");
+assert.equal(engine.updatePoseValue(base, "leftUpperArm", 999).leftUpperArm, 180, "joint values should respect canonical editor angle bounds");
+const wrappedDrivePose = engine.interpolatePose({ ...base, rightUpperArm: -106 }, { ...base, rightUpperArm: 78 }, 0.72);
+assert.ok(wrappedDrivePose.rightUpperArm >= -180 && wrappedDrivePose.rightUpperArm <= 180, "shortest-path interpolation must canonicalize unwrapped angles so autosave accepts the pose");
+assert.ok(Math.abs(Math.sin(wrappedDrivePose.rightUpperArm * Math.PI / 180) - Math.sin(-232.72 * Math.PI / 180)) < 1e-9, "canonicalized joint angles must preserve the same rendered orientation");
 assert.equal(engine.updatePoseValue(base, "leftUpperArm", Number.POSITIVE_INFINITY).leftUpperArm, base.leftUpperArm, "non-finite pose values should be ignored");
 assert.equal(engine.updatePoseValue(base, "rightForearm", Number.NaN).rightForearm, base.rightForearm, "NaN pose values should not enter project state");
 
@@ -90,9 +93,9 @@ const solvedFoot = geometry.getRigGeometry(legSolved, "vector").leftFoot;
 assert.ok(Math.hypot(solvedFoot.x - footTarget.x, solvedFoot.y - footTarget.y) < 0.2, "leg IK should reach a reachable foot target");
 
 const farHandPose = geometry.solveArmToTarget(base, "vector", "right", { x: 4000, y: -2000 });
-assert.ok(Math.abs(farHandPose.rightUpperArm) <= 160 && Math.abs(farHandPose.rightForearm) <= 160, "arm IK must stay within the rig editor's ±160° controls");
+assert.ok(Math.abs(farHandPose.rightUpperArm) <= 160 && Math.abs(farHandPose.rightForearm) <= 160, "arm IK must stay within its anatomical ±160° solve range");
 const farFootPose = geometry.solveLegToTarget(base, "vector", "left", { x: -3000, y: 2500 });
-assert.ok(Math.abs(farFootPose.leftThigh) <= 150 && Math.abs(farFootPose.leftShin) <= 150, "leg IK must stay within the rig editor's ±150° controls");
+assert.ok(Math.abs(farFootPose.leftThigh) <= 150 && Math.abs(farFootPose.leftShin) <= 150, "leg IK must stay within its anatomical ±150° solve range");
 assert.deepEqual(geometry.moveRigHandle(base, "vector", "rightHand", { x: Number.NaN, y: 100 }), base, "non-finite canvas targets must not poison a pose");
 assert.deepEqual(geometry.solveArmToTarget(base, "vector", "right", { x: Number.POSITIVE_INFINITY, y: 100 }), base, "invalid IK targets must leave the pose unchanged");
 assert.deepEqual(geometry.applyFootLocks(base, "vector", { leftFoot: { x: Number.NaN, y: 0 } }), base, "invalid foot anchors must be ignored");
@@ -100,10 +103,10 @@ assert.equal(geometry.nearestRigHandle(pinnedGeometry, { x: Number.NaN, y: 0 }),
 
 const legacyWideKey = { id: "legacy-wide", frame: 24, actor: "vector", label: "Legacy wide pose", easing: "linear", pose: { ...base, leftUpperArm: 175, rightForearm: -175, leftThigh: 165, rightShin: -165 } };
 const normalizedLegacyKey = engine.ensureRigKeyframes([legacyWideKey], [], 120)[0];
-assert.equal(normalizedLegacyKey.pose.leftUpperArm, 160, "legacy arm keyframes must be normalized to the editor's slider range");
-assert.equal(normalizedLegacyKey.pose.rightForearm, -160, "legacy forearm keyframes must be normalized to the editor's slider range");
-assert.equal(normalizedLegacyKey.pose.leftThigh, 150, "legacy leg keyframes must be normalized to the editor's slider range");
-assert.equal(normalizedLegacyKey.pose.rightShin, -150, "legacy shin keyframes must be normalized to the editor's slider range");
+assert.equal(normalizedLegacyKey.pose.leftUpperArm, 175, "legacy arm keyframes inside the expanded cyclic editor range must be preserved");
+assert.equal(normalizedLegacyKey.pose.rightForearm, -175, "legacy forearm keyframes inside the expanded cyclic editor range must be preserved");
+assert.equal(normalizedLegacyKey.pose.leftThigh, 165, "legacy leg keyframes inside the expanded cyclic editor range must be preserved");
+assert.equal(normalizedLegacyKey.pose.rightShin, -165, "legacy shin keyframes inside the expanded cyclic editor range must be preserved");
 const legacyWithoutFootLocks = engine.ensureRigKeyframes([
   { id: "legacy-no-lock-a", frame: 0, actor: "vector", label: "Old start", easing: "linear", pose: { ...base } },
   { id: "legacy-no-lock-b", frame: 24, actor: "vector", label: "Old settle", easing: "linear", pose: { ...base, rootX: base.rootX + 4 } }
@@ -201,8 +204,8 @@ const guardKick = engine.compileBeatsToKeyframes([
 ], 48);
 const guardKickAction = guardKick.find((keyframe) => keyframe.id === "guard-kick-vector-contact");
 assert.ok(guardKickAction, "guard-and-kick beat should compile an action key");
-assert.equal(guardKickAction.pose.rightThigh, 96, "composite guard-and-kick beat should retain the kick pose");
-assert.equal(guardKickAction.pose.rightUpperArm, 78, "composite guard-and-kick beat should retain the guard pose");
+assert.ok(guardKickAction.pose.rightThigh > 40, "composite guard-and-kick beat should retain a clear forward kick pose after contact fitting");
+assert.ok(guardKickAction.pose.rightUpperArm >= 60, "composite guard-and-kick beat should retain a raised guard arm after contact fitting");
 
 // Locomotion must change world position, not only leg angles; approach and retreat
 // need opposite root displacement and must keep their grounded altitude.

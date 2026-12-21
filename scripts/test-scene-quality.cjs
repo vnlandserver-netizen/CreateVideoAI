@@ -70,12 +70,22 @@ const unreachable = analyzeSceneQuality({ id: "unreachable", title: "Unreachable
   { id: "r1", frame: 48, actor: "raze", label: "End", easing: "linear", pose: { ...pose, rootX: 870 } }
 ] });
 assert.ok(unreachable.issues.some((issue) => issue.beatId === "unreachable-punch" && issue.category === "contact"), "scene QA must flag metadata-valid attacks whose compiled/manual hitboxes never touch the target");
+
+const temporalSnap = analyzeSceneQuality({ id: "temporal-snap", title: "Temporal snap", summary: "A manual keyframe jumps across one frame", durationFrames: 48, beats: [], rigKeyframes: [
+  { id: "tv0", frame: 0, actor: "vector", label: "Start", easing: "linear", pose: { ...pose, rootX: 300 } },
+  { id: "tv1", frame: 1, actor: "vector", label: "Teleport", easing: "linear", pose: { ...pose, rootX: 390, rightUpperArm: 130 } },
+  { id: "tv2", frame: 47, actor: "vector", label: "Hold", easing: "linear", pose: { ...pose, rootX: 390, rightUpperArm: 130 } },
+  { id: "tr0", frame: 0, actor: "raze", label: "Start", easing: "linear", pose: { ...pose, rootX: 620 } },
+  { id: "tr1", frame: 47, actor: "raze", label: "Hold", easing: "linear", pose: { ...pose, rootX: 620 } }
+] });
+assert.ok(temporalSnap.issues.some((issue) => issue.category === "continuity" && issue.problem.includes("frame-to-frame")), "scene QA must inspect compiled motion on every frame and flag abrupt manual keyframe jumps");
 console.log("Scene quality legacy-metadata and intentional-miss regressions passed.");
 
 const validApproach = analyzeSceneQuality({ id: "valid-approach", title: "Approach", summary: "The fighter advances with readable root travel", durationFrames: 48, beats: [
   { id: "approach-beat", startFrame: 0, endFrame: 24, actor: "vector", action: "Approach", move: "close distance to opponent", target: "raze", actionType: "movement", impact: 1 }
 ] });
 assert.ok(!validApproach.issues.some((issue) => issue.beatId === "approach-beat" && issue.category === "choreography"), "compiled approach with real forward travel should pass movement QA");
+assert.ok(!validApproach.issues.some((issue) => issue.category === "continuity" && issue.problem.includes("frame-to-frame")), "ordinary generated movement should pass conservative frame-to-frame continuity QA");
 const frozenRetreat = analyzeSceneQuality({ id: "frozen-retreat", title: "Retreat", summary: "Authored movement label has no actual translation", durationFrames: 48, beats: [
   { id: "retreat-beat", startFrame: 0, endFrame: 24, actor: "vector", action: "Retreat", move: "back away from raze", target: "raze", actionType: "movement", impact: 1 }
 ], rigKeyframes: [
@@ -112,3 +122,14 @@ const readableComposition = analyzeSceneQuality({ id: "readable-composition", ti
 ], beats: [] });
 assert.ok(!readableComposition.issues.some((issue) => issue.category === "camera" && issue.problem.includes("fighters remain visually small")), "medium composition should pass the character-scale QA gate");
 console.log("Scene composition QA regressions passed (small-wide framing is flagged; readable medium framing passes).");
+
+const duckUnderKick = analyzeSceneQuality({ id: "duck-under-kick", title: "Duck under kick", summary: "A defensive evasion must not be audited as an attack", durationFrames: 48, beats: [
+  { id: "duck-beat", startFrame: 0, endFrame: 24, actor: "vector", action: "Duck under the counter-kick", move: "fold at hips and slide beneath the incoming leg", target: "raze", effect: "dust", impact: 1, actionType: "defense", trajectory: "backstep", targetActor: "none", reaction: "none" }
+] });
+assert.ok(!duckUnderKick.issues.some((issue) => issue.beatId === "duck-beat" && issue.category === "contact"), "defensive duck under a counter-kick must not be treated as a hit attempt");
+
+const backhandForcesRetreat = analyzeSceneQuality({ id: "backhand-forces-retreat", title: "Backhand", summary: "The defender retreats; the attacking actor does not", durationFrames: 48, beats: [
+  { id: "backhand-beat", startFrame: 0, endFrame: 24, actor: "raze", action: "Wide backhand forces a retreat", move: "load the shoulder and sweep a heavy backhand across", target: "vector head line", effect: "slash trail", impact: 3, actionType: "attack", combatStyle: "heavy", targetActor: "vector", reaction: "dodge", trajectory: "arc", actorPose: pose, targetPose: { ...pose, rootX: 360 }, vfx: ["slash-trail"], sound: "whoosh" }
+] });
+assert.ok(!backhandForcesRetreat.issues.some((issue) => issue.beatId === "backhand-beat" && issue.category === "choreography"), "an attack outcome phrase about the opponent retreating must not be audited as attacker locomotion");
+console.log("Scene quality semantic metadata regressions passed (defensive kick evasion and attack-caused retreat wording).");

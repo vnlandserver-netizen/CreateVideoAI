@@ -13,6 +13,7 @@ function loadTs(relativePath) {
     if (name === "@/lib/beat-metadata") return loadTs("lib/beat-metadata.ts");
     if (name === "@/lib/rig-geometry") return loadTs("lib/rig-geometry.ts");
     if (name === "@/lib/camera") return loadTs("lib/camera.ts");
+    if (name === "@/lib/character-design") return loadTs("lib/character-design.ts");
     if (name === "@/lib/types") return {};
     return require(name);
   }, module, module.exports);
@@ -76,6 +77,16 @@ assert.equal(poseSnapshotParsed.storyboard.scenes[0].beats[0].targetPose.rootX, 
 const invalidAiPose = structuredClone(poseSnapshotProject);
 invalidAiPose.storyboard.scenes[0].beats[0].actorPose.rootX = 1e9;
 assert.equal(parseSavedProject(JSON.stringify(invalidAiPose)), null, "out-of-bounds AI rig pose snapshots should be rejected");
+
+const blankDrawingExposure = structuredClone(base);
+blankDrawingExposure.storyboard.scenes[0].drawingCels = [{ id: "blank-cel", actor: "vector", frame: 8, strokes: [] }];
+assert.ok(parseSavedProject(JSON.stringify(blankDrawingExposure)), "an explicit blank vector cel must remain portable so it can stop an earlier exposure");
+const invalidRasterClear = structuredClone(base);
+invalidRasterClear.storyboard.scenes[0].drawingCels = [{ id: "bad-raster-clear", actor: "vector", frame: 8, strokes: [], rasterCleared: false }];
+assert.equal(parseSavedProject(JSON.stringify(invalidRasterClear)), null, "raster-cleared marker must be a strict boolean true when present");
+const conflictingRasterExposure = structuredClone(base);
+conflictingRasterExposure.storyboard.scenes[0].drawingCels = [{ id: "conflict-raster", actor: "vector", frame: 8, strokes: [], rasterDataUrl: `data:image/png;base64,${"A".repeat(32)}`, rasterCleared: true }];
+assert.equal(parseSavedProject(JSON.stringify(conflictingRasterExposure)), null, "a raster cel cannot be both populated and explicitly blank");
 
 const invalidCombatStyle = structuredClone(base);
 invalidCombatStyle.storyboard.scenes[0].beats[0].combatStyle = "teleporting";

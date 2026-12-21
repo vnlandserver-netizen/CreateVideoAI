@@ -56,6 +56,18 @@ assert.equal(metadata.inferActionType({ action: "Retreat", move: "back away", ta
 assert.equal(metadata.inferActionType({ action: "Aerial uppercut", move: "rising strike", target: "raze", effect: "impact" }), "attack", "uppercut remains an attack even when rising");
 assert.equal(motion.classifyMotionFamily({ actionType: "movement", action: "Approach", move: "close distance" }), "locomotion", "approach should compile as a locomotion family");
 assert.equal(motion.classifyMotionFamily({ actionType: "attack", action: "Uppercut", move: "rising arc", trajectory: "arc" }), "punch", "uppercut must not be reclassified as a jump");
+
+assert.equal(motion.classifyMotionFamily({ actor: "both", action: "Enter combat stance", move: "short weight shift", actionType: "stance" }), "stance", "legacy simultaneous stance must not be compiled as a clash");
+assert.equal(motion.classifyMotionFamily({ actor: "both", action: "Reset at close range", move: "fast footwork", actionType: "movement" }), "locomotion", "legacy simultaneous reset must remain movement");
+assert.equal(motion.classifyMotionFamily({ actor: "both", action: "Energy collision", move: "opposing forward bursts" }), "clash", "legacy simultaneous energy collision must retain clash choreography");
+const raisedGuard = motion.createGuardPose("vector", base, target);
+assert.ok(raisedGuard.rightUpperArm >= 110 && raisedGuard.rightForearm >= 150, "front guard arm must be raised and bent rather than horizontal");
+assert.ok(raisedGuard.leftUpperArm <= -110 && raisedGuard.leftForearm <= -150, "rear guard arm must be raised and bent rather than horizontal");
+const openingMove = motion.createAnticipationPose("vector", { actor: "vector", action: "Probe forward with a guarded feint", move: "two short steps and shoulder feint", actionType: "movement", combatStyle: "tactical", trajectory: "direct", impact: 1 }, base, target);
+assert.ok(openingMove.rightUpperArm >= 110 && openingMove.rightForearm >= 150, "opening locomotion anticipation must preserve the front raised guard");
+assert.ok(openingMove.leftUpperArm <= -110 && openingMove.leftForearm <= -150, "opening locomotion anticipation must preserve the rear raised guard");
+assert.ok(openingMove.rootX < base.rootX && openingMove.rootY > base.rootY, "opening locomotion anticipation must load the body before moving");
+
 const optionalDeformCurrent = { ...base, deformX: 1.12, deformY: 0.9 };
 const legacyPlannedPose = { ...base, rightUpperArm: 112 };
 assert.equal(motion.isActionPoseMeaningful(optionalDeformCurrent, legacyPlannedPose, "punch"), true, "optional deformation fields missing from a legacy planned pose must not produce NaN or hide a meaningful arm action");
@@ -63,6 +75,15 @@ assert.equal(motion.isActionPoseMeaningful(base, { ...base, deformX: 1.08, defor
 assert.equal(motion.isRangedBeat({ combatStyle: "energy", action: "Beam", move: "fire projectile" }), true, "energy projectile attacks should not be forced into melee contact fitting");
 assert.equal(motion.classifyMotionFamily({ combatStyle: "aerial", action: "Aerial kick", move: "midair roundhouse", trajectory: "sweep" }), "kick", "aerial combat style must not reclassify an aerial kick as a jump");
 assert.equal(motion.classifyMotionFamily({ combatStyle: "aerial", action: "Aerial punch", move: "midair jab", trajectory: "direct" }), "punch", "aerial combat style must preserve the attack family for aerial punches");
+assert.equal(metadata.inferActionType({ action: "Duck under the counter-kick", move: "fold at hips and slide underneath", target: "raze", effect: "dust" }), "defense", "evasion wording must take priority over an incidental kick noun");
+assert.equal(metadata.inferActionType({ action: "Guard and counter-kick", move: "rotating block into kick", target: "raze", effect: "orange arc" }), "attack", "a deliberate guard-counter combination must remain an attack");
+assert.equal(metadata.inferTrajectory({ action: "Duck under the counter-kick", move: "slide underneath", target: "raze", effect: "dust" }), "backstep", "duck/slide evasion should infer a backstep trajectory");
+assert.equal(motion.classifyMotionFamily({ actionType: "defense", trajectory: "backstep", action: "Duck under counter-kick", move: "fold and slide" }), "dodge", "explicit defense metadata plus backstep must compile as a dodge, not a kick");
+assert.equal(motion.classifyMotionFamily({ actionType: "attack", trajectory: "direct", action: "Guard and counter-kick", move: "rotating block into kick" }), "kick", "a composite guard-counter beat must keep its kick attack family");
+assert.equal(motion.classifyMotionFamily({ actionType: "movement", trajectory: "backstep", action: "Retreat past a kick", move: "backstep away from opponent" }), "dodge", "movement intent must not be reclassified as a kick from descriptive text");
+assert.equal(motion.classifyMotionFamily({ actionType: "movement", trajectory: "direct", action: "Sprint past a punch", move: "run across the stage" }), "locomotion", "explicit locomotion must take priority over incidental attack words");
+assert.equal(motion.classifyMotionFamily({ actionType: "attack", trajectory: "sweep", action: "Wall-run kick", move: "kick through a stone pillar", environmentAction: "break" }), "kick", "an explicit kick must keep its combat choreography while breaking an environment prop");
+assert.equal(motion.classifyMotionFamily({ actionType: "environment", action: "Break pillar", move: "shatter the stone support", environmentAction: "break" }), "environment", "a pure environment beat must use the environment interaction family");
 
 const heavyBeat = { actor: "raze", action: "Heavy smash", move: "ground pound", combatStyle: "heavy", impact: 5, actionType: "attack" };
 const speedBeat = { actor: "vector", action: "Blink strike", move: "rapid dash", combatStyle: "speedster", impact: 4, actionType: "attack" };

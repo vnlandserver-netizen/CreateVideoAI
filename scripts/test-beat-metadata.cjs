@@ -82,5 +82,18 @@ const aerialKickInference = normalizeBeatMetadata({
 });
 assert.equal(aerialKickInference.actionType, "attack", "aerial kick language must infer an attack");
 assert.equal(aerialKickInference.trajectory, "sweep", "aerial kick must retain its kick arc instead of turning into a jump");
+const guardedCounterKick = normalizeBeatMetadata({
+  id: "guarded-counter-kick", startFrame: 0, endFrame: 24, actor: "vector",
+  action: "Guard and counter-kick", move: "rotating block into kick", target: "raze", effect: "orange arc", impact: 3
+});
+assert.equal(guardedCounterKick.actionType, "attack", "a deliberate counter-kick after a guard must remain an offensive beat");
+assert.equal(guardedCounterKick.targetActor, "raze", "a composite counter-kick must retain its opponent target");
+assert.equal(guardedCounterKick.reaction, "recoil", "a composite counter-kick must retain a visible target reaction");
+const duckingCounterKick = normalizeBeatMetadata({
+  id: "duck-counter-kick", startFrame: 0, endFrame: 24, actor: "vector",
+  action: "Duck under the counter-kick", move: "fold and slide underneath", target: "raze", effect: "dust", impact: 1
+});
+assert.equal(duckingCounterKick.actionType, "defense", "ducking under an opponent's counter-kick must remain defensive");
 
-console.log("Beat metadata tests passed (legacy inference, non-interactive stance and safe target normalization).");
+
+console.log("Beat metadata tests passed (legacy inference, composite guard-counter precedence, evasion precedence, non-interactive stance and safe target normalization).");

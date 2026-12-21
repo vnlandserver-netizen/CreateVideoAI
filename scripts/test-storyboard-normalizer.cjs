@@ -17,7 +17,12 @@ function loadTs(relativePath) {
   return module.exports;
 }
 
-const { normalizeStoryboardDuration, normalizeGenerationDurationSeconds } = loadTs("lib/storyboard-normalizer.ts");
+const { normalizeStoryboardDuration, normalizeGenerationDurationSeconds, minimumReadableBeatCount } = loadTs("lib/storyboard-normalizer.ts");
+assert.equal(minimumReadableBeatCount(24), 3, "24-frame scenes can fit exactly three readable beats");
+assert.equal(minimumReadableBeatCount(40), 5, "short scenes must request the maximum eight-frame beats that fit");
+assert.equal(minimumReadableBeatCount(48), 4, "normal scenes must contain at least four meaningful beats");
+assert.equal(minimumReadableBeatCount(47), 5, "short scenes use their full eight-frame capacity");
+assert.equal(minimumReadableBeatCount(Number.NaN), 0, "invalid scene lengths must not produce a positive beat requirement");
 assert.equal(normalizeGenerationDurationSeconds(6.67), 8, "sub-minimum edited projects must map to the generation API minimum");
 assert.equal(normalizeGenerationDurationSeconds(12.4), 12, "generation durations must round to the nearest whole second");
 assert.equal(normalizeGenerationDurationSeconds(12.6), 13, "generation durations must round upward when the fraction is at least one half");
@@ -71,6 +76,28 @@ for (const seconds of [8, 12, 20, 30, 45, 60]) {
   assert.ok(normalized.scenes.every((scene) => scene.id.length <= 96));
   assert.ok(normalized.scenes.every((scene) => scene.beats.every((beat) => beat.id.length <= 96)));
 }
+
+
+const sevenBeatStoryboard = structuredClone(source);
+sevenBeatStoryboard.scenes[0].beats = Array.from({ length: 7 }, (_, index) => ({
+  id: `seven-${index + 1}`,
+  startFrame: index * 16,
+  endFrame: index * 16 + 12,
+  actor: index % 2 ? "raze" : "vector",
+  action: `Beat ${index + 1}`,
+  move: index % 2 ? "counter" : "dash",
+  target: index % 2 ? "vector" : "raze",
+  effect: "impact",
+  impact: 3
+}));
+const sevenBeatNormalized = normalizeStoryboardDuration(sevenBeatStoryboard, 20);
+assert.equal(sevenBeatNormalized.scenes[0].beats.length, 7, "normalizer must preserve all seven beats when the normalized scene has enough frames");
+assert.deepEqual(sevenBeatNormalized.scenes[0].beats.map((beat) => beat.id), Array.from({ length: 7 }, (_, index) => `seven-${index + 1}`));
+const sevenBeatUnsorted = structuredClone(sevenBeatStoryboard);
+sevenBeatUnsorted.scenes[0].beats.reverse();
+const sortedSevenBeatNormalized = normalizeStoryboardDuration(sevenBeatUnsorted, 20);
+assert.equal(sortedSevenBeatNormalized.scenes[0].beats.length, 7, "all seven beats must be considered before applying duration limits");
+assert.deepEqual(sortedSevenBeatNormalized.scenes[0].beats.map((beat) => beat.id), Array.from({ length: 7 }, (_, index) => `seven-${index + 1}`), "normalizer must sort all input beats before any reduction");
 
 const longDuplicateIds = structuredClone(source);
 const longId = "x".repeat(96);
