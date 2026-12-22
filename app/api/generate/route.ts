@@ -85,24 +85,30 @@ const storyboardJsonSchema = {
                   properties: {
                     rootX: { type: "number" }, rootY: { type: "number" }, rootRotation: { type: "number" },
                     headRotation: { type: "number" }, torsoRotation: { type: "number" },
+                    neckRotation: { type: "number" }, spineRotation: { type: "number" }, pelvisRotation: { type: "number" },
+                    leftWristRotation: { type: "number" }, rightWristRotation: { type: "number" },
+                    leftAnkleRotation: { type: "number" }, rightAnkleRotation: { type: "number" },
                     leftUpperArm: { type: "number" }, leftForearm: { type: "number" },
                     rightUpperArm: { type: "number" }, rightForearm: { type: "number" },
                     leftThigh: { type: "number" }, leftShin: { type: "number" },
                     rightThigh: { type: "number" }, rightShin: { type: "number" }
                   },
-                  required: ["rootX", "rootY", "rootRotation", "headRotation", "torsoRotation", "leftUpperArm", "leftForearm", "rightUpperArm", "rightForearm", "leftThigh", "leftShin", "rightThigh", "rightShin"]
+                  required: ["rootX", "rootY", "rootRotation", "headRotation", "torsoRotation", "leftUpperArm", "leftForearm", "rightUpperArm", "rightForearm", "leftThigh", "leftShin", "rightThigh", "rightShin", "neckRotation", "spineRotation", "pelvisRotation", "leftWristRotation", "rightWristRotation", "leftAnkleRotation", "rightAnkleRotation"]
                 },
                 targetPose: {
                   type: "object", additionalProperties: false,
                   properties: {
                     rootX: { type: "number" }, rootY: { type: "number" }, rootRotation: { type: "number" },
                     headRotation: { type: "number" }, torsoRotation: { type: "number" },
+                    neckRotation: { type: "number" }, spineRotation: { type: "number" }, pelvisRotation: { type: "number" },
+                    leftWristRotation: { type: "number" }, rightWristRotation: { type: "number" },
+                    leftAnkleRotation: { type: "number" }, rightAnkleRotation: { type: "number" },
                     leftUpperArm: { type: "number" }, leftForearm: { type: "number" },
                     rightUpperArm: { type: "number" }, rightForearm: { type: "number" },
                     leftThigh: { type: "number" }, leftShin: { type: "number" },
                     rightThigh: { type: "number" }, rightShin: { type: "number" }
                   },
-                  required: ["rootX", "rootY", "rootRotation", "headRotation", "torsoRotation", "leftUpperArm", "leftForearm", "rightUpperArm", "rightForearm", "leftThigh", "leftShin", "rightThigh", "rightShin"]
+                  required: ["rootX", "rootY", "rootRotation", "headRotation", "torsoRotation", "leftUpperArm", "leftForearm", "rightUpperArm", "rightForearm", "leftThigh", "leftShin", "rightThigh", "rightShin", "neckRotation", "spineRotation", "pelvisRotation", "leftWristRotation", "rightWristRotation", "leftAnkleRotation", "rightAnkleRotation"]
                 }
               },
               required: ["id", "startFrame", "endFrame", "actor", "action", "move", "target", "effect", "impact", "actionType", "combatStyle", "targetActor", "reaction", "trajectory", "contactRatio", "vfx", "sound", "environmentAction", "environmentTargetId", "actorPose", "targetPose"]
@@ -139,7 +145,7 @@ Every beat MUST identify one primary actor (vector or raze), a targetActor (the 
 
 Use these choreography fields precisely:
 - combatStyle: select exactly one of martial-arts, speedster, aerial, heavy, weapon, energy, tactical, environmental; use the movement pattern and timing of that archetype, not just its name.
-- actorPose and targetPose: output a COMPLETE contact/action pose for both characters on every beat. Each object must contain all 13 numeric rig fields: rootX, rootY, rootRotation, headRotation, torsoRotation, leftUpperArm, leftForearm, rightUpperArm, rightForearm, leftThigh, leftShin, rightThigh, rightShin. Stage coordinates use a 960×540 canvas with floor at y=416. Keep rootX in 80–880 and rootY in 250–460. Angle limits: rootRotation ±65, headRotation/torsoRotation ±90, arm joints ±160, leg joints ±150 degrees. VECTOR normally starts near x=365 and RAZE near x=595; keep the opening distance compact enough for readable melee staging, and close distance with visible root motion rather than teleportation. Preserve position continuity between consecutive beats; do not teleport. On a successful hit, targetPose must visibly show the specified reaction (e.g. recoil, block, dodge, launch). For a non-interacting target, keep its pose near the previous stance. These are actual rig values consumed by the engine, not descriptive labels.
+- actorPose and targetPose: output a COMPLETE contact/action pose for both characters on every beat. Each object must contain all 20 rig fields, including independent neck, spine, pelvis, wrist and ankle articulation: rootX, rootY, rootRotation, headRotation, torsoRotation, leftUpperArm, leftForearm, rightUpperArm, rightForearm, leftThigh, leftShin, rightThigh, rightShin. Stage coordinates use a 960×540 canvas with floor at y=416. Keep rootX in 80–880 and rootY in 250–460. Angle limits: rootRotation ±65, headRotation/torsoRotation ±90, arm joints ±160, leg joints ±150 degrees. VECTOR normally starts near x=365 and RAZE near x=595; keep the opening distance compact enough for readable melee staging, and close distance with visible root motion rather than teleportation. Preserve position continuity between consecutive beats; do not teleport. On a successful hit, targetPose must visibly show the specified reaction (e.g. recoil, block, dodge, launch). For a non-interacting target, keep its pose near the previous stance. These are actual rig values consumed by the engine, not descriptive labels.
 - actionType: attack, defense, movement, reaction, clash, stance, or environment.
 - trajectory: direct, arc, sweep, dash, backstep, jump, fall, or stationary.
 - contactRatio: a decimal between 0.35 and 0.85 representing the contact point within the beat interval. Use about 0.68 for a normal strike, 0.55 for a fast dash hit, and 0.78 for a delayed heavy kick.
@@ -148,7 +154,7 @@ Use these choreography fields precisely:
 
 Each beat must be one visible action with concrete movement, target, effect, reaction, and impact intensity. Use short action windows and fast spacing. Keep fighter positions consistent: VECTOR begins left, RAZE begins right; dash is explicit movement, never unexplained teleportation. Each attack beat should usually occupy 10–22 frames, a short defense or dodge 8–18 frames, and a stance/transition 8–16 frames. Never compress a meaningful attack below 8 frames; prefer 12–18 frames when it requires clear anticipation, drive, contact, follow-through and recovery. Do not create long idle beats. Show attacker preparation briefly, attack, contact, target reaction and recovery. Vary attacks: punches, kicks, parries, slides, aerial movement, weaponless clashes, knockback and environmental interaction. Do not repeat the same attack geometry with renamed text; vary height, side, range, entry angle and tactical purpose. Do not force weapons into every scene. Avoid gore. Keep action readable and filmable by the 2D rig.
 
-Use 24 FPS. Create 3–5 scenes with 4–7 beats per scene whenever scene length permits; every beat must be a separate motivated action, not filler. For very short scenes, use the maximum number of non-overlapping 8+ frame actions that physically fit. Include deliberate camera grammar and a scene environment/prop plan for every scene. Match shot size with zoom: extreme-wide about 0.72, wide 1.0, medium 1.18, close-up 1.48 and extreme-close-up 1.82; adjust center x/y so hands, feet, props and contact stay in frame. A static move should keep camera coordinates unchanged; use pan/track/push-in/pull-out for smooth reframing and whip-pan only for a motivated fast transition. Use only actor=vector or actor=raze in new generated output. For a simultaneous clash, choose the primary fighter and set the opponent as targetActor; never use actor=both. The sum of all scene durations must equal the requested project duration in frames. Each beat's startFrame and endFrame must be inside its scene duration, startFrame must be less than endFrame, and beats should be ordered without impossible overlaps. Use characters exactly ["vector", "raze"]. Keep anticipation very short, action fast, and playback at real-time speed. Never use slow motion or speed ramps.
+Use the requested project frame rate (27 or 30 FPS). Create 3–5 scenes with 4–7 beats per scene whenever scene length permits; every beat must be a separate motivated action, not filler. For very short scenes, use the maximum number of non-overlapping 8+ frame actions that physically fit. Include deliberate camera grammar and a scene environment/prop plan for every scene. Match shot size with zoom: extreme-wide about 0.72, wide 1.0, medium 1.18, close-up 1.48 and extreme-close-up 1.82; adjust center x/y so hands, feet, props and contact stay in frame. A static move should keep camera coordinates unchanged; use pan/track/push-in/pull-out for smooth reframing and whip-pan only for a motivated fast transition. Use only actor=vector or actor=raze in new generated output. For a simultaneous clash, choose the primary fighter and set the opponent as targetActor; never use actor=both. The sum of all scene durations must equal the requested project duration in frames. Each beat's startFrame and endFrame must be inside its scene duration, startFrame must be less than endFrame, and beats should be ordered without impossible overlaps. Use characters exactly ["vector", "raze"]. Keep anticipation very short, action fast, and playback at real-time speed. Never use slow motion or speed ramps.
 
 Return only data matching the provided JSON Schema.`;
 
@@ -221,10 +227,11 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: authorization.error }, { status: authorization.status, headers: { "Cache-Control": "no-store" } });
   }
   const apiKey = authorization.apiKey;
-  const { idea, durationSeconds, intensity, model, directorSkills } = parsed.data;
+  const { idea, durationSeconds, frameRate, intensity, model, directorSkills } = parsed.data;
   const selectedModel = authorization.model;
   const strictStructuredOutput = supportsStrictStructuredOutputs(selectedModel);
-  const userPrompt = `Create a production-ready animated short storyboard from this brief:\n\n${idea}\n\nRequested total duration: exactly ${durationSeconds} seconds (${durationSeconds * 24} frames at 24 FPS).\nCombat intensity: ${intensity === "extreme" ? "EXTREME / very fast" : "HIGH / fast"}.\nApply these selected director skill packs:\n${buildDirectorSkillBrief(directorSkills)}\nRequired playback: 24 FPS, real-time only, no slow motion.\nCreate 3–6 scenes whose durationFrames sum exactly to ${durationSeconds * 24}. Give every scene 4–7 meaningful beats (never pad with idle poses). Make each scene visually distinct and ensure the final scene has a decisive ending or a clear cliffhanger.`;
+  const requestedFrames = durationSeconds * frameRate;
+  const userPrompt = `Create a production-ready animated short storyboard from this brief:\n\n${idea}\n\nRequested total duration: exactly ${durationSeconds} seconds (${requestedFrames} frames at ${frameRate} FPS).\nCombat intensity: ${intensity === "extreme" ? "EXTREME / very fast" : "HIGH / fast"}.\nApply these selected director skill packs:\n${buildDirectorSkillBrief(directorSkills)}\nRequired playback: ${frameRate} FPS, real-time only, no slow motion.\nCreate 3–6 scenes whose durationFrames sum exactly to ${requestedFrames}. Give every scene 4–7 meaningful beats (never pad with idle poses). Make each scene visually distinct and ensure the final scene has a decisive ending or a clear cliffhanger.`;
 
   try {
     const groqResponse = await fetch("https://api.groq.com/openai/v1/chat/completions", {
@@ -297,7 +304,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "The AI storyboard did not pass validation. Generate again or simplify the idea." }, { status: 502, headers: { "Cache-Control": "no-store" } });
     }
 
-    const storyboard = normalizeStoryboardDuration(validated.data, durationSeconds);
+    const storyboard = normalizeStoryboardDuration(validated.data, durationSeconds, frameRate);
     return NextResponse.json({ storyboard, model: selectedModel }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     if (error instanceof Error && error.name === "TimeoutError") {

@@ -7,16 +7,21 @@ const poseSchema = z.object({
   rightUpperArm: z.number().min(-160).max(160), rightForearm: z.number().min(-160).max(160),
   leftThigh: z.number().min(-150).max(150), leftShin: z.number().min(-150).max(150),
   rightThigh: z.number().min(-150).max(150), rightShin: z.number().min(-150).max(150),
-  deformX: z.number().min(0.78).max(1.24).optional(), deformY: z.number().min(0.78).max(1.24).optional()
+  deformX: z.number().min(0.78).max(1.24).optional(), deformY: z.number().min(0.78).max(1.24).optional(),
+  torsoBend: z.number().min(-32).max(32).optional(), shoulderTilt: z.number().min(-30).max(30).optional(),
+  headDeformX: z.number().min(0.72).max(1.35).optional(), headDeformY: z.number().min(0.72).max(1.35).optional(),
+  leftArmCurve: z.number().min(-24).max(24).optional(), rightArmCurve: z.number().min(-24).max(24).optional(),
+  leftLegCurve: z.number().min(-24).max(24).optional(), rightLegCurve: z.number().min(-24).max(24).optional(),
+  leftHandSplay: z.number().min(0).max(1).optional(), rightHandSplay: z.number().min(0).max(1).optional()
 }).strict();
 const reviewKeyframeSchema = z.object({
-  frame: z.number().int().min(0).max(1440),
+  frame: z.number().int().min(0).max(1800),
   actor: z.enum(["vector", "raze"]),
   label: z.string().max(100).optional(),
   pose: poseSchema
 });
 const cameraKeyframeSchema = z.object({
-  frame: z.number().int().min(0).max(1440), x: z.number().min(-300).max(1260), y: z.number().min(-200).max(740),
+  frame: z.number().int().min(0).max(1800), x: z.number().min(-300).max(1260), y: z.number().min(-200).max(740),
   zoom: z.number().min(0.55).max(2.2), roll: z.number().min(-20).max(20),
   shot: z.enum(["extreme-wide", "wide", "medium", "close-up", "extreme-close-up"]),
   angle: z.enum(["eye-level", "low-angle", "high-angle", "overhead", "dutch"]),
@@ -37,7 +42,7 @@ const combatZonesSchema = z.object({
 
 export const reviewSceneRequestSchema = z.object({
   scene: z.object({
-    id: z.string().min(1).max(96), title: z.string().min(1).max(80), summary: z.string().max(300), durationFrames: z.number().int().min(24).max(1440),
+    id: z.string().min(1).max(96), title: z.string().min(1).max(80), summary: z.string().max(300), durationFrames: z.number().int().min(24).max(1800),
     environment: z.enum(["training-arena", "desktop-world", "voxel-world", "neon-city", "industrial", "abstract-space"]).optional(),
     environmentProps: z.array(environmentPropSchema).max(8).optional(),
     cameraKeyframes: z.array(cameraKeyframeSchema).max(8).optional(),

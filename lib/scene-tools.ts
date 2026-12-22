@@ -1,7 +1,8 @@
 import type { AnimationScene, Storyboard } from "@/lib/types";
+import { getStoryboardFrameRate } from "@/lib/frame-rate";
 
 export const MAX_SCENES = 6;
-export const MAX_FILM_FRAMES = 60 * 24;
+export const MAX_FILM_FRAMES = 60 * 30;
 
 export type SceneMutationError = "invalid-index" | "scene-limit" | "duration-limit" | "last-scene";
 export type SceneMutationResult =
@@ -12,7 +13,7 @@ function withRecomputedDuration(storyboard: Storyboard, scenes: AnimationScene[]
   const totalFrames = scenes.reduce((sum, scene) => sum + scene.durationFrames, 0);
   return {
     ...storyboard,
-    durationSeconds: totalFrames / 24,
+    durationSeconds: totalFrames / getStoryboardFrameRate(storyboard),
     scenes
   };
 }
@@ -29,10 +30,11 @@ export function duplicateSceneAt(
 
   const source = storyboard.scenes[index];
   const totalFrames = storyboard.scenes.reduce((sum, scene) => sum + scene.durationFrames, 0);
-  if (totalFrames + source.durationFrames > MAX_FILM_FRAMES) return { ok: false, error: "duration-limit" };
+  const filmFrameLimit = 60 * getStoryboardFrameRate(storyboard);
+  if (totalFrames + source.durationFrames > filmFrameLimit) return { ok: false, error: "duration-limit" };
 
   // Scene copies preserve their original frame cadence as closely as possible.
-  // Project timelines may end on fractional seconds because 24 FPS is frame-based.
+  // Project timelines may end on fractional seconds because project FPS is frame-based.
   const duplicate: AnimationScene = structuredClone(source);
   duplicate.id = createId("scene");
   duplicate.title = `${source.title.slice(0, 88)} (copy)`;

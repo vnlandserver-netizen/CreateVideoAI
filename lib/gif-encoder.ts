@@ -14,13 +14,13 @@ export interface GifFrameSample {
 
 /**
  * Sample a source animation at a lower frame rate while preserving its exact
- * cumulative duration as closely as GIF's 10 ms timebase permits. For 24 FPS
+ * cumulative duration as closely as GIF's 10 ms timebase permits. For source-frame-rate
  * sampled every 2 frames, delays alternate between 8 and 9 centiseconds rather
  * than forcing every frame to 8 cs (which plays about 4% too fast).
  */
-export function buildGifFrameSchedule(totalFrames: number, sourceFps = 24, sampleEvery = 2): GifFrameSample[] {
-  if (!Number.isInteger(totalFrames) || totalFrames < 1 || totalFrames > 60 * 24) {
-    throw new Error("GIF source duration must contain between 1 and 1440 frames.");
+export function buildGifFrameSchedule(totalFrames: number, sourceFps = 30, sampleEvery = 2): GifFrameSample[] {
+  if (!Number.isInteger(totalFrames) || totalFrames < 1 || totalFrames > 60 * 30) {
+    throw new Error("GIF source duration must contain between 1 and 1800 frames.");
   }
   if (!Number.isInteger(sourceFps) || sourceFps < 1 || sourceFps > 120) {
     throw new Error("GIF source FPS must be an integer between 1 and 120.");

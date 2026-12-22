@@ -493,14 +493,14 @@ export function createRigidBodyTimelineSimulator(
   const snapshots = new Map<number, ResolvedRigidBody2D[]>();
   const eventsAtFrame = new Map<number, RigidBodyImpulseEvent[]>();
   for (const event of events) {
-    const frame = Math.round(clamp(Number.isFinite(event.frame) ? event.frame : 0, 0, 1440));
+    const frame = Math.round(clamp(Number.isFinite(event.frame) ? event.frame : 0, 0, 1800));
     const existing = eventsAtFrame.get(frame) ?? [];
     existing.push(event);
     eventsAtFrame.set(frame, existing);
   }
   const copySnapshot = () => bodies.map((body) => ({ ...body, contacts: [...body.contacts] }));
   return (requestedFrame: number) => {
-    const targetFrame = Math.round(clamp(Number.isFinite(requestedFrame) ? requestedFrame : 0, 0, 1440));
+    const targetFrame = Math.round(clamp(Number.isFinite(requestedFrame) ? requestedFrame : 0, 0, 1800));
     if (targetFrame <= lastFrame) return (snapshots.get(targetFrame) ?? copySnapshot()).map((body) => ({ ...body, contacts: [...body.contacts] }));
     for (let frame = lastFrame + 1; frame <= targetFrame; frame += 1) {
       const currentEvents = (eventsAtFrame.get(frame) ?? []).slice().sort((a, b) => a.id.localeCompare(b.id));

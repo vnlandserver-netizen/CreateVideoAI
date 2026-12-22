@@ -5,6 +5,7 @@ import { detectCombatContact } from "@/lib/combat-engine";
 import { getRigGeometry } from "@/lib/rig-geometry";
 import { cameraWorldToScreen3D, evaluateCamera } from "@/lib/camera";
 import { classifyMotionFamily, isRangedBeat } from "@/lib/motion-engine";
+import { analyzeAnimationCraft, type AnimationCraftReport } from "@/lib/animation-craft-review";
 
 export interface SceneQualityIssue {
   severity: "critical" | "major" | "minor" | "info";
@@ -19,6 +20,7 @@ export interface SceneQualityReport {
   issues: SceneQualityIssue[];
   strengths: string[];
   checks: { total: number; passed: number };
+  animationCraft: AnimationCraftReport;
 }
 
 const severityPenalty = { critical: 24, major: 12, minor: 5, info: 1 } as const;
@@ -54,7 +56,7 @@ export function analyzeSceneQuality(scene: AnimationScene): SceneQualityReport {
   // These are conservative continuity limits, not a perceptual animation score.
   const temporalLimits = { rootX: 60, rootY: 52, jointDegrees: 100 };
   const temporalFrameCount = Number.isInteger(scene.durationFrames)
-    ? Math.max(1, Math.min(1440, scene.durationFrames))
+    ? Math.max(1, Math.min(1800, scene.durationFrames))
     : 1;
   for (const actor of ["vector", "raze"] as const) {
     let maxRootXStep = 0;
@@ -71,7 +73,7 @@ export function analyzeSceneQuality(scene: AnimationScene): SceneQualityReport {
       let jointStep = 0;
       for (const joint of RIG_JOINTS) {
         if (joint.unit !== "deg") continue;
-        const difference = current[joint.key] - previous[joint.key];
+        const difference = (current[joint.key] ?? 0) - (previous[joint.key] ?? 0);
         const shortest = Math.abs(((difference + 540) % 360) - 180);
         jointStep = Math.max(jointStep, shortest);
       }
@@ -118,7 +120,7 @@ export function analyzeSceneQuality(scene: AnimationScene): SceneQualityReport {
       const finiteY = points.map((point) => point.y).filter(Number.isFinite);
       return finiteY.length ? Math.max(...finiteY) - Math.min(...finiteY) : 0;
     });
-    return heights.every((height) => height < 112);
+    return heights.every((height) => height < 140);
   });
   if (compositionFrames.length >= 2) {
     const compositionIsTooWide = smallCompositionFrames.length / compositionFrames.length >= 0.6;
@@ -265,5 +267,6 @@ export function analyzeSceneQuality(scene: AnimationScene): SceneQualityReport {
   if (cameraKeys.length >= 2) strengths.push("Camera coverage contains multiple interpolated framing keys.");
   if (beats.some((beat) => beat.environmentAction && beat.environmentAction !== "none")) strengths.push("At least one action beat is authored to interact with a scene prop.");
   if (issues.length === 0) strengths.push("No structural timing, target-reaction or continuity issues were detected.");
-  return { score, issues: issues.slice(0, 24), strengths, checks: { total, passed } };
+  const animationCraft = analyzeAnimationCraft(scene);
+  return { score, issues: issues.slice(0, 24), strengths, checks: { total, passed }, animationCraft };
 }

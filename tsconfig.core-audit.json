@@ -18,6 +18,7 @@
     "skipLibCheck": true
   },
   "include": [
+    "lib/frame-rate.ts",
     "lib/types.ts",
     "lib/drawing-cel.ts",
     "lib/drawing-raster.ts",
@@ -39,6 +40,8 @@
     "lib/storyboard-normalizer.ts",
     "lib/project-storage.ts",
     "lib/beat-timeline.ts",
+    "lib/fight-choreography.ts",
+    "lib/timeline-operations.ts",
     "lib/security.ts",
     "lib/groq-config.ts",
     "lib/beat-metadata.ts",
@@ -53,11 +56,15 @@
     "lib/gif-encoder.ts",
     "lib/gif-worker-client.ts",
     "lib/scene-quality.ts",
+    "lib/animation-craft-review.ts",
     "workers/gif-encoder.worker.ts",
     "lib/sprite-sheet.ts",
     "lib/bounded-response.ts",
     "lib/starter-pose-snapshots.ts",
     "lib/vision-sampling.ts",
-    "lib/environment-joints.ts"
+    "lib/environment-joints.ts",
+    "lib/zip-store.ts",
+    "lib/wav-encoder.ts",
+    "lib/offline-audio-mix.ts"
   ]
 }

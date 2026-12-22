@@ -1,15 +1,25 @@
 import type { AudioCueEvent } from "@/lib/audio-cues";
 
-export interface CombatAudioBus {
-  context: AudioContext;
-  destination: MediaStreamAudioDestinationNode;
-  stream: MediaStream;
-  masterGain: GainNode;
+export interface CombatAudioScheduler {
+  context: BaseAudioContext;
   sfxGain: GainNode;
   noiseBuffer: AudioBuffer;
 }
 
-function makeNoiseBuffer(context: AudioContext, durationSeconds: number): AudioBuffer {
+export interface CombatAudioBus extends CombatAudioScheduler {
+  context: AudioContext;
+  destination: MediaStreamAudioDestinationNode;
+  stream: MediaStream;
+  masterGain: GainNode;
+}
+
+export function createCombatNoiseBuffer(context: BaseAudioContext, durationSeconds: number): AudioBuffer {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0 || durationSeconds > 10) {
+    throw new RangeError("Combat noise buffer duration must be between 0 and 10 seconds.");
+  }
+  if (!Number.isFinite(context.sampleRate) || context.sampleRate < 8000 || context.sampleRate > 192000) {
+    throw new RangeError("Combat audio context sample rate is invalid.");
+  }
   const length = Math.max(1, Math.ceil(context.sampleRate * durationSeconds));
   const buffer = context.createBuffer(1, length, context.sampleRate);
   const data = buffer.getChannelData(0);
@@ -23,7 +33,7 @@ function makeNoiseBuffer(context: AudioContext, durationSeconds: number): AudioB
 }
 
 function scheduleTone(
-  context: AudioContext,
+  context: BaseAudioContext,
   destination: AudioNode,
   startAt: number,
   frequency: number,
@@ -47,7 +57,7 @@ function scheduleTone(
 }
 
 function scheduleNoise(
-  context: AudioContext,
+  context: BaseAudioContext,
   destination: AudioNode,
   noiseBuffer: AudioBuffer,
   startAt: number,
@@ -73,12 +83,14 @@ function scheduleNoise(
 }
 
 /** Schedule lightweight synthesized combat SFX into a MediaStream audio track. */
-export function scheduleCombatAudio(bus: CombatAudioBus, events: AudioCueEvent[], fps = 24, leadSeconds = 0.03): void {
+export function scheduleCombatAudio(bus: CombatAudioScheduler, events: AudioCueEvent[], fps = 30, leadSeconds = 0.03): void {
   if (!Number.isFinite(fps) || fps <= 0 || !Number.isFinite(leadSeconds) || leadSeconds < 0 || leadSeconds > 0.25) return;
   const { context, sfxGain, noiseBuffer } = bus;
   const baseTime = context.currentTime + leadSeconds;
   for (const event of events) {
+    if (!event || !Number.isInteger(event.frame) || event.frame < 0 || !Number.isFinite(event.intensity)) continue;
     const at = baseTime + event.frame / fps;
+    if (!Number.isFinite(at)) continue;
     const strength = Math.max(1, Math.min(5, event.intensity)) / 5;
     switch (event.cue) {
       case "whoosh":
@@ -123,5 +135,5 @@ export async function createCombatAudioBus(volume = 0.75, monitor = false): Prom
   masterGain.connect(destination);
   if (monitor) masterGain.connect(context.destination);
   await context.resume();
-  return { context, destination, stream: destination.stream, masterGain, sfxGain, noiseBuffer: makeNoiseBuffer(context, 0.65) };
+  return { context, destination, stream: destination.stream, masterGain, sfxGain, noiseBuffer: createCombatNoiseBuffer(context, 0.65) };
 }

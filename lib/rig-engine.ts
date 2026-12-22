@@ -1,10 +1,11 @@
-import type { AnimationBeat, CharacterId, CharacterProportions, EasingName, FootLocks, ReactionType, RigKeyframe, RigPose } from "@/lib/types";
+import type { AnimationBeat, CharacterId, CharacterProportions, CubicBezierEasing, EasingName, FootLocks, ReactionType, RigKeyframe, RigPose } from "@/lib/types";
 import { inferReaction, normalizeBeatMetadata } from "@/lib/beat-metadata";
 import { detectCombatContact } from "@/lib/combat-engine";
 import { applyFootLocks, getRigGeometry, resolveRigFacing, solveArmToTarget, solveLegToTarget } from "@/lib/rig-geometry";
+import type { Vec2 } from "@/lib/rig-geometry";
 import { classifyCombatStyle, classifyMotionFamily, createAnticipationPose, createFollowThroughPose, createGuardIdlePose, createGuardPose, createMotionPhaseFrames, createRecoveryPose, isActionPoseMeaningful, isRangedBeat, motionPathCurve } from "@/lib/motion-engine";
 
-export const FPS = 24;
+export const FPS = 30;
 export const CANVAS_WIDTH = 960;
 export const CANVAS_HEIGHT = 540;
 export const FLOOR_Y = 416;
@@ -13,36 +14,95 @@ export const DEFAULT_RIG_POSES: Record<CharacterId, RigPose> = {
   vector: {
     rootX: 365, rootY: FLOOR_Y, rootRotation: 0, headRotation: 0, torsoRotation: 0,
     leftUpperArm: -54, leftForearm: -24, rightUpperArm: 58, rightForearm: 28,
-    leftThigh: -18, leftShin: -8, rightThigh: 22, rightShin: 12
+    leftThigh: -18, leftShin: -8, rightThigh: 22, rightShin: 12, neckRotation: 0, spineRotation: 0, pelvisRotation: 0,
+    leftWristRotation: 0, rightWristRotation: 0, leftAnkleRotation: 0, rightAnkleRotation: 0, leftFootRoll: 0, rightFootRoll: 0, leftToeAngle: 0, rightToeAngle: 0,
+    torsoBend: 0, shoulderTilt: 0, headDeformX: 1, headDeformY: 1, leftArmCurve: 0, rightArmCurve: 0, leftLegCurve: 0, rightLegCurve: 0, leftHandSplay: 0.5, rightHandSplay: 0.5
   },
   raze: {
     rootX: 595, rootY: FLOOR_Y, rootRotation: 0, headRotation: 0, torsoRotation: 0,
     leftUpperArm: -58, leftForearm: -28, rightUpperArm: 54, rightForearm: 24,
-    leftThigh: -22, leftShin: -12, rightThigh: 18, rightShin: 8
+    leftThigh: -22, leftShin: -12, rightThigh: 18, rightShin: 8, neckRotation: 0, spineRotation: 0, pelvisRotation: 0,
+    leftWristRotation: 0, rightWristRotation: 0, leftAnkleRotation: 0, rightAnkleRotation: 0, leftFootRoll: 0, rightFootRoll: 0, leftToeAngle: 0, rightToeAngle: 0,
+    torsoBend: 0, shoulderTilt: 0, headDeformX: 1, headDeformY: 1, leftArmCurve: 0, rightArmCurve: 0, leftLegCurve: 0, rightLegCurve: 0, leftHandSplay: 0.5, rightHandSplay: 0.5
   }
 };
 
-type RigNumericKey = Exclude<keyof RigPose, "facing" | "deformX" | "deformY">;
+type RigNumericKey = "rootX" | "rootY" | "rootRotation" | "headRotation" | "torsoRotation" | "neckRotation" | "spineRotation" | "pelvisRotation" | "leftWristRotation" | "rightWristRotation" | "leftAnkleRotation" | "rightAnkleRotation" | "leftUpperArm" | "leftForearm" | "rightUpperArm" | "rightForearm" | "leftThigh" | "leftShin" | "rightThigh" | "rightShin" | "torsoBend" | "shoulderTilt" | "headDeformX" | "headDeformY" | "leftArmCurve" | "rightArmCurve" | "leftLegCurve" | "rightLegCurve" | "leftHandSplay" | "rightHandSplay";
 
-export const RIG_JOINTS: Array<{ key: RigNumericKey; label: string; min: number; max: number; unit: "deg" | "px" }> = [
+
+function rigJointDefault(key: RigNumericKey): number {
+  if (key === "headDeformX" || key === "headDeformY") return 1;
+  if (key === "leftHandSplay" || key === "rightHandSplay") return 0.5;
+  return 0;
+}
+
+function rigJointValue(pose: RigPose, key: RigNumericKey): number {
+  const value = pose[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : rigJointDefault(key);
+}
+
+export const RIG_JOINTS: Array<{ key: RigNumericKey; label: string; min: number; max: number; unit: "deg" | "px" | "scale" }> = [
   { key: "rootX", label: "Root X", min: 80, max: 880, unit: "px" },
   { key: "rootY", label: "Root Y", min: 250, max: 460, unit: "px" },
   { key: "rootRotation", label: "Root rotation", min: -180, max: 180, unit: "deg" },
   { key: "headRotation", label: "Head", min: -180, max: 180, unit: "deg" },
   { key: "torsoRotation", label: "Torso", min: -180, max: 180, unit: "deg" },
+  { key: "neckRotation", label: "Neck follow-through", min: -65, max: 65, unit: "deg" },
+  { key: "spineRotation", label: "Spine flex", min: -55, max: 55, unit: "deg" },
+  { key: "pelvisRotation", label: "Pelvis counter-rotation", min: -65, max: 65, unit: "deg" },
   { key: "leftUpperArm", label: "Left upper arm", min: -180, max: 180, unit: "deg" },
   { key: "leftForearm", label: "Left forearm", min: -180, max: 180, unit: "deg" },
   { key: "rightUpperArm", label: "Right upper arm", min: -180, max: 180, unit: "deg" },
   { key: "rightForearm", label: "Right forearm", min: -180, max: 180, unit: "deg" },
+  { key: "leftWristRotation", label: "Left wrist", min: -100, max: 100, unit: "deg" },
+  { key: "rightWristRotation", label: "Right wrist", min: -100, max: 100, unit: "deg" },
   { key: "leftThigh", label: "Left thigh", min: -180, max: 180, unit: "deg" },
   { key: "leftShin", label: "Left shin", min: -180, max: 180, unit: "deg" },
   { key: "rightThigh", label: "Right thigh", min: -180, max: 180, unit: "deg" },
-  { key: "rightShin", label: "Right shin", min: -180, max: 180, unit: "deg" }
+  { key: "rightShin", label: "Right shin", min: -180, max: 180, unit: "deg" },
+  { key: "leftAnkleRotation", label: "Left ankle", min: -70, max: 70, unit: "deg" },
+  { key: "rightAnkleRotation", label: "Right ankle", min: -70, max: 70, unit: "deg" },
+  { key: "torsoBend", label: "Torso contour bend", min: -32, max: 32, unit: "deg" },
+  { key: "shoulderTilt", label: "Shoulder line tilt", min: -30, max: 30, unit: "deg" },
+  { key: "headDeformX", label: "Head width", min: 0.72, max: 1.35, unit: "scale" },
+  { key: "headDeformY", label: "Head height", min: 0.72, max: 1.35, unit: "scale" },
+  { key: "leftArmCurve", label: "Left arm arc", min: -24, max: 24, unit: "px" },
+  { key: "rightArmCurve", label: "Right arm arc", min: -24, max: 24, unit: "px" },
+  { key: "leftLegCurve", label: "Left leg arc", min: -24, max: 24, unit: "px" },
+  { key: "rightLegCurve", label: "Right leg arc", min: -24, max: 24, unit: "px" },
+  { key: "leftHandSplay", label: "Left finger spread", min: 0, max: 1, unit: "scale" },
+  { key: "rightHandSplay", label: "Right finger spread", min: 0, max: 1, unit: "scale" }
 ];
 
 const clonePose = (pose: RigPose): RigPose => ({ ...pose });
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
+export function applyCubicBezierEasing(progress: number, curve: CubicBezierEasing): number {
+  const x = clamp(progress, 0, 1);
+  const x1 = clamp(Number.isFinite(curve.x1) ? curve.x1 : 0.25, 0, 1);
+  const x2 = clamp(Number.isFinite(curve.x2) ? curve.x2 : 0.75, 0, 1);
+  const y1 = clamp(Number.isFinite(curve.y1) ? curve.y1 : 0.1, -1, 2);
+  const y2 = clamp(Number.isFinite(curve.y2) ? curve.y2 : 1, -1, 2);
+  const sample = (t: number, a: number, b: number) => 3 * (1 - t) ** 2 * t * a + 3 * (1 - t) * t ** 2 * b + t ** 3;
+  const derivative = (t: number, a: number, b: number) => 3 * (1 - t) ** 2 * a + 6 * (1 - t) * t * (b - a) + 3 * t ** 2 * (1 - b);
+  let t = x;
+  for (let iteration = 0; iteration < 8; iteration += 1) {
+    const error = sample(t, x1, x2) - x;
+    const slope = derivative(t, x1, x2);
+    if (Math.abs(error) < 1e-6 || Math.abs(slope) < 1e-6) break;
+    t = clamp(t - error / slope, 0, 1);
+  }
+  let low = 0;
+  let high = 1;
+  for (let iteration = 0; iteration < 14; iteration += 1) {
+    const candidate = sample(t, x1, x2);
+    if (Math.abs(candidate - x) < 1e-6) break;
+    if (candidate < x) low = t; else high = t;
+    t = (low + high) / 2;
+  }
+  return clamp(sample(t, y1, y2), 0, 1);
+}
 
 export function applyEasing(progress: number, easing: EasingName): number {
   const t = clamp(progress, 0, 1);
@@ -55,7 +115,8 @@ export function applyEasing(progress: number, easing: EasingName): number {
 }
 
 const ANGLE_KEYS = new Set<RigNumericKey>([
-  "rootRotation", "headRotation", "torsoRotation",
+  "rootRotation", "headRotation", "torsoRotation", "neckRotation", "spineRotation", "pelvisRotation", "torsoBend", "shoulderTilt",
+  "leftWristRotation", "rightWristRotation", "leftAnkleRotation", "rightAnkleRotation",
   "leftUpperArm", "leftForearm", "rightUpperArm", "rightForearm",
   "leftThigh", "leftShin", "rightThigh", "rightShin"
 ]);
@@ -81,12 +142,19 @@ export function interpolatePose(from: RigPose, to: RigPose, progress: number): R
   const t = clamp(progress, 0, 1);
   for (const joint of RIG_JOINTS) {
     const key = joint.key;
+    const fallback = rigJointDefault(key);
+    const fromValue = from[key] ?? fallback;
+    const toValue = to[key] ?? fallback;
     output[key] = ANGLE_KEYS.has(key)
-      ? shortestAngleLerp(from[key], to[key], t)
-      : lerp(from[key], to[key], t);
+      ? shortestAngleLerp(fromValue, toValue, t)
+      : lerp(fromValue, toValue, t);
   }
   output.deformX = lerp(from.deformX ?? 1, to.deformX ?? 1, t);
   output.deformY = lerp(from.deformY ?? 1, to.deformY ?? 1, t);
+  output.leftFootRoll = lerp(from.leftFootRoll ?? 0, to.leftFootRoll ?? 0, t);
+  output.rightFootRoll = lerp(from.rightFootRoll ?? 0, to.rightFootRoll ?? 0, t);
+  output.leftToeAngle = lerp(from.leftToeAngle ?? 0, to.leftToeAngle ?? 0, t);
+  output.rightToeAngle = lerp(from.rightToeAngle ?? 0, to.rightToeAngle ?? 0, t);
   // Facing is a discrete anatomical orientation, not an angle to interpolate.
   // Switch at the midpoint so the model never collapses through a front-facing pose.
   const facing = t < 0.5 ? from.facing : to.facing ?? from.facing;
@@ -111,6 +179,12 @@ export function interpolatePoseWithOverlap(from: RigPose, to: RigPose, progress:
   output.rootRotation = shortestAngleLerp(from.rootRotation, to.rootRotation, torsoT);
   output.torsoRotation = shortestAngleLerp(from.torsoRotation, to.torsoRotation, torsoT);
   output.headRotation = shortestAngleLerp(from.headRotation, to.headRotation, headT);
+  output.neckRotation = shortestAngleLerp(from.neckRotation ?? 0, to.neckRotation ?? 0, delayed(0.11));
+  output.spineRotation = shortestAngleLerp(from.spineRotation ?? 0, to.spineRotation ?? 0, delayed(0.045));
+  output.pelvisRotation = shortestAngleLerp(from.pelvisRotation ?? 0, to.pelvisRotation ?? 0, torsoT);
+  for (const key of ["leftWristRotation", "rightWristRotation", "leftAnkleRotation", "rightAnkleRotation"] as const) {
+    output[key] = shortestAngleLerp(from[key] ?? 0, to[key] ?? 0, delayed(0.12));
+  }
   for (const key of ["leftUpperArm", "leftForearm", "rightUpperArm", "rightForearm"] as const) {
     output[key] = shortestAngleLerp(from[key], to[key], limbT);
   }
@@ -119,11 +193,23 @@ export function interpolatePoseWithOverlap(from: RigPose, to: RigPose, progress:
   }
   output.deformX = lerp(from.deformX ?? 1, to.deformX ?? 1, torsoT);
   output.deformY = lerp(from.deformY ?? 1, to.deformY ?? 1, torsoT);
+  output.leftFootRoll = lerp(from.leftFootRoll ?? 0, to.leftFootRoll ?? 0, limbT);
+  output.rightFootRoll = lerp(from.rightFootRoll ?? 0, to.rightFootRoll ?? 0, limbT);
+  output.leftToeAngle = lerp(from.leftToeAngle ?? 0, to.leftToeAngle ?? 0, limbT);
+  output.rightToeAngle = lerp(from.rightToeAngle ?? 0, to.rightToeAngle ?? 0, limbT);
+  output.headDeformX = lerp(from.headDeformX ?? 1, to.headDeformX ?? 1, headT);
+  output.headDeformY = lerp(from.headDeformY ?? 1, to.headDeformY ?? 1, headT);
+  output.torsoBend = lerp(from.torsoBend ?? 0, to.torsoBend ?? 0, torsoT);
+  output.shoulderTilt = shortestAngleLerp(from.shoulderTilt ?? 0, to.shoulderTilt ?? 0, torsoT);
+  for (const key of ["leftArmCurve", "rightArmCurve", "leftLegCurve", "rightLegCurve", "leftHandSplay", "rightHandSplay"] as const) {
+    const fallback = key.endsWith("Splay") ? 0.5 : 0;
+    output[key] = lerp(from[key] ?? fallback, to[key] ?? fallback, limbT);
+  }
   return output;
 }
 
 function interpolateKeyframePose(left: RigKeyframe, right: RigKeyframe, rawProgress: number): RigPose {
-  const eased = applyEasing(rawProgress, right.easing);
+  const eased = right.easingCurve ? applyCubicBezierEasing(rawProgress, right.easingCurve) : applyEasing(rawProgress, right.easing);
   const pose = right.overlap
     ? interpolatePoseWithOverlap(left.pose, right.pose, eased)
     : interpolatePose(left.pose, right.pose, eased);
@@ -145,12 +231,32 @@ function interpolateKeyframePose(left: RigKeyframe, right: RigKeyframe, rawProgr
   return pose;
 }
 
+
+function automaticFootReleaseAmount(
+  anchor: Vec2,
+  key: "leftFoot" | "rightFoot",
+  pose: RigPose,
+  actor: CharacterId
+): number {
+  const facing = resolveRigFacing(pose, actor);
+  const localAnchorX = (anchor.x - pose.rootX) * facing;
+  const isFrontFoot = (key === "rightFoot" && facing === 1) || (key === "leftFoot" && facing === -1);
+  // A fast dash may move 25–30 px per 30 FPS sample. A 90 px release window
+  // spreads foot lift over several frames instead of dropping IK in one sample.
+  const releaseThreshold = 12;
+  const releaseWindow = 96;
+  return isFrontFoot
+    ? clamp((releaseThreshold - localAnchorX) / releaseWindow, 0, 1)
+    : clamp((localAnchorX + releaseThreshold) / releaseWindow, 0, 1);
+}
+
 function evaluateFootLocks(
   left: RigKeyframe,
   right: RigKeyframe | null,
   progress: number,
   actor?: CharacterId,
-  interpolatedPose?: RigPose
+  interpolatedPose?: RigPose,
+  preserveAutomaticReleaseContinuity = false
 ): FootLocks | undefined {
   const source = left.footLocks;
   if (!source && !right?.footLocks) return undefined;
@@ -161,20 +267,27 @@ function evaluateFootLocks(
     const from = source?.[key];
     const to = right?.footLocks?.[key];
     const explicitRelease = Boolean(from && right?.footLocks && key in right.footLocks && !to);
+    // An authored null marks the start of the release interval. The evaluator
+    // blends from the constrained pose at the previous key into the authored
+    // free pose; it must not keep solving against a moving IK anchor.
+    if (explicitRelease) {
+      output[key] = null;
+      continue;
+    }
     if (from && actor && interpolatedPose && !explicitRelease) {
       // A planted foot must release when the pelvis passes over it. Keeping a
       // world-space pin after the body crosses the anchor forces the two-bone IK
       // solver to switch knee branches, which looks like a one-frame leg flip.
-      const facing = resolveRigFacing(interpolatedPose, actor);
-      const localAnchorX = (from.x - interpolatedPose.rootX) * facing;
-      const isFrontFoot = (key === "rightFoot" && facing === 1) || (key === "leftFoot" && facing === -1);
-      const releaseAmount = isFrontFoot
-        ? clamp((24 - localAnchorX) / 18, 0, 1)
-        : clamp((localAnchorX + 24) / 18, 0, 1);
+      const releaseAmount = automaticFootReleaseAmount(from, key, interpolatedPose, actor);
       if (releaseAmount > 0) {
         geometry ??= getRigGeometry(interpolatedPose, actor);
         const freeFoot = key === "leftFoot" ? geometry.leftFoot : geometry.rightFoot;
-        output[key] = releaseAmount >= 0.999
+        // At full release, snapping the pin to null removes IK in one frame and
+        // can make the knee jump to the alternate two-bone solution. During pose
+        // evaluation, keep a temporary target at the unconstrained foot position;
+        // this preserves the current bend branch while exerting zero positional
+        // correction. The editor-facing evaluator still reports the pin as free.
+        output[key] = !preserveAutomaticReleaseContinuity
           ? null
           : {
               x: lerp(from.x, freeFoot.x, releaseAmount),
@@ -197,8 +310,12 @@ function evaluateFootLocks(
       };
     } else if (from) {
       // An unchanged planted anchor is a world-space contact: keep it fixed.
-      // A newly planted anchor only becomes active at its destination keyframe.
       output[key] = { ...from };
+    } else if (to && progress < 1) {
+      // The pose evaluator blends the leg joints toward the solved planted pose.
+      // Do not feed an interpolated world-space pin to IK here: that can jump
+      // between the two valid knee branches as the target crosses the hip axis.
+      output[key] = null;
     } else if (progress >= 1 && to) {
       output[key] = { ...to };
     }
@@ -227,7 +344,12 @@ export function evaluateRigFootLocks(keyframes: RigKeyframe[], actor: CharacterI
   return locks;
 }
 
-export function evaluateRigPose(keyframes: RigKeyframe[], actor: CharacterId, frame: number, proportions?: CharacterProportions): RigPose {
+export function evaluateRigPose(
+  keyframes: RigKeyframe[],
+  actor: CharacterId,
+  frame: number,
+  proportions?: CharacterProportions
+): RigPose {
   const sorted = keyframes.filter((keyframe) => keyframe.actor === actor).sort((a, b) => a.frame - b.frame);
   if (!sorted.length) return clonePose(DEFAULT_RIG_POSES[actor]);
   if (frame <= sorted[0].frame) return applyFootLocks(clonePose(sorted[0].pose), actor, sorted[0].footLocks, proportions);
@@ -245,24 +367,65 @@ export function evaluateRigPose(keyframes: RigKeyframe[], actor: CharacterId, fr
   }
   const rawProgress = (frame - left.frame) / (right.frame - left.frame);
   const pose = interpolateKeyframePose(left, right, rawProgress);
-  const locks = evaluateFootLocks(left, right, rawProgress, actor, pose);
-  const constrainedPose = applyFootLocks(pose, actor, locks, proportions);
+  const locks = evaluateFootLocks(left, right, rawProgress, actor, pose, true);
   const releasesLeft = Boolean(left.footLocks?.leftFoot && right.footLocks && "leftFoot" in right.footLocks && !right.footLocks.leftFoot);
   const releasesRight = Boolean(left.footLocks?.rightFoot && right.footLocks && "rightFoot" in right.footLocks && !right.footLocks.rightFoot);
-  if (!releasesLeft && !releasesRight) return constrainedPose;
+  // Keep the bend branch chosen at the source key while a foot remains planted.
+  // Using each frame's unconstrained interpolated angles as the IK preference can
+  // switch to the alternate knee solution as the hip crosses the target centerline.
+  const autoReleaseLeft = !releasesLeft && left.footLocks?.leftFoot
+    ? automaticFootReleaseAmount(left.footLocks.leftFoot, "leftFoot", pose, actor)
+    : 0;
+  const autoReleaseRight = !releasesRight && left.footLocks?.rightFoot
+    ? automaticFootReleaseAmount(left.footLocks.rightFoot, "rightFoot", pose, actor)
+    : 0;
+  const plantsLeft = !left.footLocks?.leftFoot && Boolean(right.footLocks && "leftFoot" in right.footLocks && right.footLocks.leftFoot);
+  const plantsRight = !left.footLocks?.rightFoot && Boolean(right.footLocks && "rightFoot" in right.footLocks && right.footLocks.rightFoot);
+  const plantProgress = right.easingCurve ? applyCubicBezierEasing(rawProgress, right.easingCurve) : applyEasing(rawProgress, right.easing);
+  const hasFootConstraint = Boolean(locks?.leftFoot || locks?.rightFoot);
+  const needsSourcePose = hasFootConstraint || releasesLeft || releasesRight || autoReleaseLeft > 0 || autoReleaseRight > 0;
+  // Resolve the pose actually displayed at the left key. Reusing the serialized
+  // key pose can switch knee branches because that key may itself have been
+  // constrained by the preceding interval.
+  const branchReference = needsSourcePose
+    ? evaluateRigPose(keyframes, actor, left.frame, proportions)
+    : undefined;
+  if (!releasesLeft && !releasesRight && autoReleaseLeft <= 0 && autoReleaseRight <= 0 && !plantsLeft && !plantsRight) {
+    return applyFootLocks(pose, actor, locks, proportions, branchReference);
+  }
 
-  // IK can produce a large knee-angle change when a planted foot is released.
-  // Blend the constrained pose into the free animation pose through the interval,
-  // while preserving any opposite foot that remains planted.
-  // applyEasing already returns the smoothstep curve for ease-in-out. Applying
-  // smoothstep a second time delayed release and concentrated the IK correction
-  // into the final frame, which produced a visible shin/knee snap.
-  const releaseProgress = applyEasing(rawProgress, "ease-in-out");
-  const blended = interpolatePose(constrainedPose, pose, releaseProgress);
-  const stableLocks = { ...(locks ?? {}) };
-  if (releasesLeft) stableLocks.leftFoot = null;
-  if (releasesRight) stableLocks.rightFoot = null;
-  return applyFootLocks(blended, actor, stableLocks, proportions);
+  // Blend only the releasing leg, not the whole body. This keeps torso, arms,
+  // root motion and anticipation on their authored timing while the foot lifts
+  // smoothly out of its planted IK constraint.
+  const blended = { ...pose };
+  const sourcePose = branchReference ?? left.pose;
+  const explicitReleaseProgress = applyEasing(rawProgress, "ease-in-out");
+  const leftRelease = releasesLeft ? explicitReleaseProgress : autoReleaseLeft;
+  const rightRelease = releasesRight ? explicitReleaseProgress : autoReleaseRight;
+  if (leftRelease > 0) {
+    blended.leftThigh = shortestAngleLerp(sourcePose.leftThigh, pose.leftThigh, leftRelease);
+    blended.leftShin = shortestAngleLerp(sourcePose.leftShin, pose.leftShin, leftRelease);
+  }
+  if (rightRelease > 0) {
+    blended.rightThigh = shortestAngleLerp(sourcePose.rightThigh, pose.rightThigh, rightRelease);
+    blended.rightShin = shortestAngleLerp(sourcePose.rightShin, pose.rightShin, rightRelease);
+  }
+  // Planting is the inverse transition: blend from the current free leg angles
+  // toward the solved contact pose, then enable the world-space pin at the key.
+  if (plantsLeft && right.footLocks?.leftFoot) {
+    const planted = solveLegToTarget(pose, actor, "left", right.footLocks.leftFoot, proportions);
+    blended.leftThigh = shortestAngleLerp(pose.leftThigh, planted.leftThigh, plantProgress);
+    blended.leftShin = shortestAngleLerp(pose.leftShin, planted.leftShin, plantProgress);
+  }
+  if (plantsRight && right.footLocks?.rightFoot) {
+    const planted = solveLegToTarget(pose, actor, "right", right.footLocks.rightFoot, proportions);
+    blended.rightThigh = shortestAngleLerp(pose.rightThigh, planted.rightThigh, plantProgress);
+    blended.rightShin = shortestAngleLerp(pose.rightShin, planted.rightShin, plantProgress);
+  }
+  const remainingLocks = { ...(locks ?? {}) };
+  if (releasesLeft || autoReleaseLeft > 0 || plantsLeft) remainingLocks.leftFoot = null;
+  if (releasesRight || autoReleaseRight > 0 || plantsRight) remainingLocks.rightFoot = null;
+  return applyFootLocks(blended, actor, remainingLocks, proportions, branchReference);
 }
 
 function actionPose(
@@ -516,7 +679,8 @@ function applyPlannedPose(base: RigPose, planned: RigPose | undefined): RigPose 
   const pose = { ...base, ...planned };
   for (const joint of RIG_JOINTS) {
     const value = pose[joint.key];
-    pose[joint.key] = Number.isFinite(value) ? clamp(value, joint.min, joint.max) : base[joint.key];
+    const fallback = rigJointValue(base, joint.key);
+    pose[joint.key] = typeof value === "number" && Number.isFinite(value) ? clamp(value, joint.min, joint.max) : fallback;
   }
   return pose;
 }
@@ -580,7 +744,7 @@ function hasVisiblePoseChange(from: RigPose, to: RigPose): boolean {
   const positionChanged = Math.abs(to.rootX - from.rootX) >= 8 || Math.abs(to.rootY - from.rootY) >= 8;
   const jointChanged = RIG_JOINTS
     .filter((joint) => joint.unit === "deg")
-    .some((joint) => Math.abs(to[joint.key] - from[joint.key]) >= 12);
+    .some((joint) => Math.abs(rigJointValue(to, joint.key) - rigJointValue(from, joint.key)) >= 12);
   return positionChanged || jointChanged;
 }
 
@@ -608,7 +772,7 @@ function fitMeleeContactPose(
     ? targetGeometry.head
     : /leg|knee|foot|ankle/.test(text)
       ? targetGeometry.leftKnee
-      : /torso|chest|body|core|stomach/.test(text)
+      : /torso|chest|body|core|stomach|rib|ribs/.test(text)
         ? targetGeometry.hip
         : targetGeometry.shoulder;
   const kick = family === "kick";
@@ -1251,11 +1415,12 @@ export function ensureRigKeyframes(keyframes: RigKeyframe[] | undefined, beats: 
       // Older IK builds allowed arm/leg angles wider than the current editor controls.
       // Normalize those saved values once at the editor boundary to avoid slider mismatch.
       for (const joint of RIG_JOINTS) {
-        if (joint.unit !== "deg") continue;
+        if (joint.key === "rootX" || joint.key === "rootY") continue;
         const value = pose[joint.key];
-        pose[joint.key] = Number.isFinite(value)
+        const fallback = rigJointValue(DEFAULT_RIG_POSES[keyframe.actor], joint.key);
+        pose[joint.key] = typeof value === "number" && Number.isFinite(value)
           ? clamp(value, joint.min, joint.max)
-          : DEFAULT_RIG_POSES[keyframe.actor][joint.key];
+          : fallback;
       }
       return {
         ...keyframe,
@@ -1284,6 +1449,14 @@ export function makeRigKeyframe(actor: CharacterId, frame: number, pose: RigPose
 export function updatePoseValue(pose: RigPose, key: keyof RigPose, value: number): RigPose {
   if (!Number.isFinite(value)) return clonePose(pose);
   const joint = RIG_JOINTS.find((item) => item.key === key);
-  if (!joint) return clonePose(pose);
-  return { ...pose, [key]: clamp(value, joint.min, joint.max) };
+  if (joint) return { ...pose, [key]: clamp(value, joint.min, joint.max) };
+  const auxiliary: Partial<Record<keyof RigPose, { min: number; max: number }>> = {
+    leftFootRoll: { min: -70, max: 70 }, rightFootRoll: { min: -70, max: 70 },
+    leftToeAngle: { min: -70, max: 70 }, rightToeAngle: { min: -70, max: 70 },
+    neckRotation: { min: -65, max: 65 }, pelvisRotation: { min: -65, max: 65 },
+    leftWristRotation: { min: -100, max: 100 }, rightWristRotation: { min: -100, max: 100 },
+    leftAnkleRotation: { min: -70, max: 70 }, rightAnkleRotation: { min: -70, max: 70 }
+  };
+  const limits = auxiliary[key];
+  return limits ? { ...pose, [key]: clamp(value, limits.min, limits.max) } : clonePose(pose);
 }

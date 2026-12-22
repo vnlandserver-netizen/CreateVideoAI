@@ -6,6 +6,7 @@ import { minimumReadableBeatCount } from "@/lib/storyboard-normalizer";
 export const generateRequestSchema = z.object({
   idea: z.string().trim().min(12, "Describe the animation idea in at least 12 characters.").max(2400),
   durationSeconds: z.number().int().min(8).max(60),
+  frameRate: z.union([z.literal(27), z.literal(30)]).default(30),
   intensity: z.enum(["high", "extreme"]),
   model: z.enum(["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"]).optional(),
   directorSkills: z.array(z.enum(DIRECTOR_SKILLS.map((skill) => skill.id) as [typeof DIRECTOR_SKILLS[number]["id"], ...typeof DIRECTOR_SKILLS[number]["id"][]])).min(1).max(10).default(DIRECTOR_SKILLS.map((skill) => skill.id))
@@ -26,12 +27,26 @@ const plannedPoseSchema = z.object({
   rightThigh: z.number().min(-150).max(150),
   rightShin: z.number().min(-150).max(150),
   deformX: z.number().min(0.78).max(1.24).optional(),
-  deformY: z.number().min(0.78).max(1.24).optional()
+  deformY: z.number().min(0.78).max(1.24).optional(),
+  leftFootRoll: z.number().min(-70).max(70).optional(),
+  rightFootRoll: z.number().min(-70).max(70).optional(),
+  leftToeAngle: z.number().min(-70).max(70).optional(),
+  rightToeAngle: z.number().min(-70).max(70).optional(),
+  torsoBend: z.number().min(-32).max(32).optional(),
+  shoulderTilt: z.number().min(-30).max(30).optional(),
+  headDeformX: z.number().min(0.72).max(1.35).optional(),
+  headDeformY: z.number().min(0.72).max(1.35).optional(),
+  leftArmCurve: z.number().min(-24).max(24).optional(),
+  rightArmCurve: z.number().min(-24).max(24).optional(),
+  leftLegCurve: z.number().min(-24).max(24).optional(),
+  rightLegCurve: z.number().min(-24).max(24).optional(),
+  leftHandSplay: z.number().min(0).max(1).optional(),
+  rightHandSplay: z.number().min(0).max(1).optional()
 }).strict();
 
 
 const cameraKeyframeSchema = z.object({
-  frame: z.number().int().min(0).max(1440),
+  frame: z.number().int().min(0).max(1800),
   x: z.number().min(-300).max(1260),
   y: z.number().min(-200).max(740),
   zoom: z.number().min(0.55).max(2.2),
@@ -57,7 +72,7 @@ export const storyboardSchema = z.object({
   scenes: z.array(z.object({
     id: z.string().trim().min(1).max(96),
     title: z.string().trim().min(1).max(80),
-    durationFrames: z.number().int().min(24).max(1440),
+    durationFrames: z.number().int().min(24).max(1800),
     summary: z.string().trim().min(1).max(300),
     environment: z.enum(["training-arena", "desktop-world", "voxel-world", "neon-city", "industrial", "abstract-space"]),
     environmentProps: z.array(environmentPropSchema).min(2).max(8),
@@ -78,6 +93,10 @@ export const storyboardSchema = z.object({
       reaction: z.enum(["none", "block", "dodge", "recoil", "heavy-recoil", "launch", "stagger", "counter"]).default("none"),
       trajectory: z.enum(["direct", "arc", "sweep", "dash", "backstep", "jump", "fall", "stationary"]).default("direct"),
       contactRatio: z.number().min(0.35).max(0.85).default(0.68),
+      attackLimb: z.enum(["left-hand", "right-hand", "left-foot", "right-foot", "both-hands", "weapon", "body"]).optional(),
+      targetRegion: z.enum(["head", "upper-body", "core", "left-arm", "right-arm", "left-leg", "right-leg", "environment"]).optional(),
+      contactOutcome: z.enum(["hit", "blocked", "glancing", "dodged", "clash", "miss"]).optional(),
+      hitStopFrames: z.number().int().min(0).max(12).default(0),
       vfx: z.array(z.enum(["speed-trail", "afterimage", "impact-burst", "block-sparks", "shockwave", "dust", "energy-aura", "slash-trail"])).max(8).default([]),
       sound: z.enum(["none", "whoosh", "punch", "kick", "block", "energy", "explosion", "footstep"]).default("none"),
       environmentAction: environmentActionSchema.default("none"),

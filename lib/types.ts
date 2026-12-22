@@ -4,9 +4,30 @@ export interface CharacterProportions {
   armScale: number;
   legScale: number;
   limbScale: number;
+  upperArmScale?: number;
+  forearmScale?: number;
+  upperLegScale?: number;
+  lowerLegScale?: number;
+  shoulderWidth?: number;
+  handScale?: number;
+  footScale?: number;
+  neckScale?: number;
 }
 export type CharacterProportionSet = Record<CharacterId, CharacterProportions>;
 
+/** Fully resolved proportions used by rig geometry after legacy defaults are applied. */
+export interface ResolvedCharacterProportions extends CharacterProportions {
+  upperArmScale: number;
+  forearmScale: number;
+  upperLegScale: number;
+  lowerLegScale: number;
+  shoulderWidth: number;
+  handScale: number;
+  footScale: number;
+  neckScale: number;
+}
+
+export type FrameRate = 24 | 27 | 30;
 export type CharacterId = "vector" | "raze";
 export type BeatActor = CharacterId | "both";
 export type BeatActionType = "attack" | "defense" | "movement" | "reaction" | "clash" | "stance" | "environment";
@@ -15,6 +36,7 @@ export type TrajectoryType = "direct" | "arc" | "sweep" | "dash" | "backstep" | 
 export type VfxCue = "speed-trail" | "afterimage" | "impact-burst" | "block-sparks" | "shockwave" | "dust" | "energy-aura" | "slash-trail";
 export type SoundCue = "none" | "whoosh" | "punch" | "kick" | "block" | "energy" | "explosion" | "footstep";
 export type EasingName = "linear" | "ease-in" | "ease-out" | "ease-in-out";
+export interface CubicBezierEasing { x1: number; y1: number; x2: number; y2: number; }
 export type SceneEnvironment = "training-arena" | "desktop-world" | "voxel-world" | "neon-city" | "industrial" | "abstract-space";
 export type EnvironmentPropType = "block" | "crate" | "platform" | "panel" | "window" | "portal" | "button" | "data-cube" | "cursor" | "selection" | "timeline" | "brush" | "eraser";
 export type EnvironmentAction = "none" | "break" | "fracture" | "build" | "activate" | "push" | "throw" | "bounce" | "interact";
@@ -54,6 +76,31 @@ export interface RigPose {
   /** Subtle whole-rig squash/stretch scale, centered on the root. Defaults to 1. */
   deformX?: number;
   deformY?: number;
+  /** Neck and pelvis articulation add independent follow-through pivots. */
+  neckRotation?: number;
+  spineRotation?: number;
+  pelvisRotation?: number;
+  /** Wrist and ankle pivots let hands/feet counter-rotate independently from forearms/shins. */
+  leftWristRotation?: number;
+  rightWristRotation?: number;
+  leftAnkleRotation?: number;
+  rightAnkleRotation?: number;
+  /** Foot roll around the ankle and toe articulation, in degrees. Legacy poses default to zero. */
+  leftFootRoll?: number;
+  rightFootRoll?: number;
+  leftToeAngle?: number;
+  rightToeAngle?: number;
+  /** Shape-animation channels. Optional so all v1 projects remain readable. */
+  torsoBend?: number;
+  shoulderTilt?: number;
+  headDeformX?: number;
+  headDeformY?: number;
+  leftArmCurve?: number;
+  rightArmCurve?: number;
+  leftLegCurve?: number;
+  rightLegCurve?: number;
+  leftHandSplay?: number;
+  rightHandSplay?: number;
   rootX: number;
   rootY: number;
   rootRotation: number;
@@ -100,6 +147,8 @@ export interface RigKeyframe {
   actor: CharacterId;
   label: string;
   easing: EasingName;
+  /** Optional custom cubic-Bezier temporal easing for the segment ending at this key. */
+  easingCurve?: CubicBezierEasing;
   pose: RigPose;
   /** World-space foot anchors. Null means the foot is free. */
   footLocks?: FootLocks;
@@ -129,6 +178,12 @@ export interface AnimationBeat {
   reaction?: ReactionType;
   trajectory?: TrajectoryType;
   contactRatio?: number;
+  /** Explicit combat rig region used by choreography diagnostics and future contact tooling. */
+  attackLimb?: "left-hand" | "right-hand" | "left-foot" | "right-foot" | "both-hands" | "weapon" | "body";
+  targetRegion?: "head" | "upper-body" | "core" | "left-arm" | "right-arm" | "left-leg" | "right-leg" | "environment";
+  contactOutcome?: "hit" | "blocked" | "glancing" | "dodged" | "clash" | "miss";
+  /** Extra output frames held at contact; does not alter authored source-frame keys. */
+  hitStopFrames?: number;
   vfx?: VfxCue[];
   sound?: SoundCue;
   /** AI-authored full rig snapshots at the action/contact pose; optional for legacy projects. */
@@ -186,10 +241,12 @@ export interface CharacterStyleKeyframe {
   faceStyle: CharacterFaceStyle;
   handStyle: CharacterHandStyle;
 }
+export type CharacterBodyStyle = "fluid" | "classic" | "heavy";
 export interface CharacterLook {
   accentColor: string;
   faceStyle: CharacterFaceStyle;
   handStyle: CharacterHandStyle;
+  bodyStyle?: CharacterBodyStyle;
 }
 export type CharacterLookSet = Record<CharacterId, CharacterLook>;
 
@@ -211,9 +268,17 @@ export interface AnimationScene {
   drawingCels?: VectorDrawingCel[];
   /** Stepped face/hand acting changes; the latest key is held until replaced. */
   characterStyleKeyframes?: CharacterStyleKeyframe[];
+  /** Shot-planning metadata used by the dedicated animatic review workspace. */
+  shotType?: "establishing" | "wide" | "medium" | "close-up" | "insert" | "reaction";
+  transition?: "cut" | "dissolve" | "whip-pan" | "match-cut" | "fade";
+  animaticStatus?: "draft" | "review" | "approved";
+  animaticChecks?: { composition: boolean; screenDirection: boolean; timing: boolean; tempSound: boolean };
+  shotNotes?: string;
 }
 
 export interface Storyboard {
+  /** Legacy projects without this field are interpreted as 24 FPS; new projects default to 30. */
+  frameRate?: FrameRate;
   title: string;
   logline: string;
   durationSeconds: number;
@@ -222,6 +287,7 @@ export interface Storyboard {
 }
 
 export interface GenerateRequest {
+  frameRate?: 27 | 30;
   directorSkills?: Array<"storyboarding" | "2d-animation" | "camera-language" | "desktop-world" | "creator-vs-canvas" | "voxel-world" | "environment-interaction" | "visual-art-direction" | "editing-rhythm" | "combat-choreography">;
   idea: string;
   durationSeconds: number;

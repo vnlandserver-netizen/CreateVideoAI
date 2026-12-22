@@ -53,18 +53,30 @@ export function deriveSecondaryMotionPose(
   const facing = current.facing ?? (actor === "vector" ? 1 : -1);
   const speed = clamp(motion.speed / 34, 0, 1);
   const horizontalTravel = clamp(motion.velocityX * facing / 28, -1, 1);
+  const verticalTravel = clamp(motion.velocityY / 28, -1, 1);
   const angularLag = clamp(motion.angularVelocity * 0.12, -4.5, 4.5);
   const braking = clamp(-motion.accelerationX * facing / 26, 0, 1);
+  const landingPulse = clamp(Math.max(0, motion.accelerationY) / 24, 0, 1);
   const impactPulse = clamp(finite(impact), 0, 1);
 
   const result: RigPose = { ...current };
   // The head counter-rotates slightly as the torso changes direction; the arms
   // trail the pelvis by a few degrees instead of moving as a perfectly rigid rig.
-  result.headRotation = clamp(finite(current.headRotation) - angularLag * 0.62 - horizontalTravel * 1.25, -180, 180);
+  result.headRotation = clamp(finite(current.headRotation) - angularLag * 0.62 - horizontalTravel * 1.25 - verticalTravel * 1.1, -180, 180);
+  result.neckRotation = clamp(finite(current.neckRotation) - angularLag * 0.3 - horizontalTravel * 0.95 - verticalTravel * 0.7, -90, 90);
+  result.spineRotation = clamp(finite(current.spineRotation) - angularLag * 0.36 - horizontalTravel * 0.72, -90, 90);
+  result.pelvisRotation = clamp(finite(current.pelvisRotation) + horizontalTravel * 0.32 + braking * 1.2, -90, 90);
   result.leftUpperArm = clamp(finite(current.leftUpperArm) - horizontalTravel * 1.65, -180, 180);
   result.rightUpperArm = clamp(finite(current.rightUpperArm) - horizontalTravel * 1.65, -180, 180);
   result.leftForearm = clamp(finite(current.leftForearm) - horizontalTravel * 0.8, -180, 180);
   result.rightForearm = clamp(finite(current.rightForearm) - horizontalTravel * 0.8, -180, 180);
+  // Wrist and ankle pivots add small delayed rotations so the extremities do not
+  // stop at exactly the same instant as the torso. Leg segment angles are left
+  // untouched here because foot planting/IK owns their contact constraints.
+  result.leftWristRotation = clamp(finite(current.leftWristRotation) - horizontalTravel * 2.2 - angularLag * 0.12, -90, 90);
+  result.rightWristRotation = clamp(finite(current.rightWristRotation) + horizontalTravel * 2.2 + angularLag * 0.12, -90, 90);
+  result.leftAnkleRotation = clamp(finite(current.leftAnkleRotation) - verticalTravel * 1.6 - landingPulse * 2, -45, 45);
+  result.rightAnkleRotation = clamp(finite(current.rightAnkleRotation) - verticalTravel * 1.6 - landingPulse * 2, -45, 45);
   result.torsoRotation = clamp(finite(current.torsoRotation) + horizontalTravel * 1.1, -180, 180);
 
   const baseX = clamp(finite(current.deformX, 1), 0.82, 1.22);

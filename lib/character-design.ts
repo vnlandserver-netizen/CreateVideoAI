@@ -1,8 +1,8 @@
 import type { CharacterId, CharacterLook, CharacterLookSet, CharacterStyleKeyframe } from "@/lib/types";
 
 export const DEFAULT_CHARACTER_LOOKS: CharacterLookSet = {
-  vector: { accentColor: "#15C5EF", faceStyle: "none", handStyle: "fist" },
-  raze: { accentColor: "#FF6847", faceStyle: "none", handStyle: "fist" }
+  vector: { accentColor: "#15C5EF", faceStyle: "eyes", handStyle: "fist", bodyStyle: "fluid" },
+  raze: { accentColor: "#FF6847", faceStyle: "angry", handStyle: "fist", bodyStyle: "heavy" }
 };
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
@@ -10,8 +10,9 @@ export function normalizeCharacterLook(value: Partial<CharacterLook> | undefined
   const fallback = DEFAULT_CHARACTER_LOOKS[actor];
   return {
     accentColor: typeof value?.accentColor === "string" && HEX.test(value.accentColor) ? value.accentColor.toUpperCase() : fallback.accentColor,
-    faceStyle: value?.faceStyle === "eyes" || value?.faceStyle === "visor" || value?.faceStyle === "angry" ? value.faceStyle : "none",
-    handStyle: value?.handStyle === "open" || value?.handStyle === "blade" || value?.handStyle === "energy" ? value.handStyle : "fist"
+    faceStyle: value?.faceStyle === "none" || value?.faceStyle === "eyes" || value?.faceStyle === "visor" || value?.faceStyle === "angry" ? value.faceStyle : fallback.faceStyle,
+    handStyle: value?.handStyle === "fist" || value?.handStyle === "open" || value?.handStyle === "blade" || value?.handStyle === "energy" ? value.handStyle : fallback.handStyle,
+    bodyStyle: value?.bodyStyle === "fluid" || value?.bodyStyle === "classic" || value?.bodyStyle === "heavy" ? value.bodyStyle : (fallback.bodyStyle ?? "fluid")
   };
 }
 

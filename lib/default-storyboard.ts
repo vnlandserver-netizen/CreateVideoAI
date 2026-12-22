@@ -1,6 +1,7 @@
 import type { AnimationBeat, Storyboard } from "@/lib/types";
 import type { CameraKeyframe } from "@/lib/camera";
 import { addStarterPoseSnapshots } from "@/lib/starter-pose-snapshots";
+import { convertStoryboardFrameRate } from "@/lib/frame-rate";
 
 const beat = (
   id: string,
@@ -143,4 +144,15 @@ const DEFAULT_STORYBOARD_BASE: Storyboard = {
   ]
 };
 
-export const DEFAULT_STORYBOARD: Storyboard = addStarterPoseSnapshots(DEFAULT_STORYBOARD_BASE);
+const DEFAULT_STORYBOARD_24FPS: Storyboard = { ...DEFAULT_STORYBOARD_BASE, frameRate: 24 };
+const DEFAULT_STORYBOARD_30FPS = convertStoryboardFrameRate(DEFAULT_STORYBOARD_24FPS, 30);
+// Re-bake portable contact snapshots after FPS conversion and rig geometry changes.
+// This keeps the bundled demo physically valid on the current 30-FPS rig, rather
+// than carrying snapshots that were baked against older proportions.
+export const DEFAULT_STORYBOARD: Storyboard = addStarterPoseSnapshots({
+  ...DEFAULT_STORYBOARD_30FPS,
+  scenes: DEFAULT_STORYBOARD_30FPS.scenes.map((scene) => ({
+    ...scene,
+    beats: scene.beats.map(({ actorPose: _actorPose, targetPose: _targetPose, ...beat }) => beat)
+  }))
+});

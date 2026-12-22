@@ -27,7 +27,7 @@ export function createBezierMotionCurve(actor: CharacterId, style: "arc" | "dash
   return { type: "bezier", control1X: direction * 22, control1Y: -92, control2X: -direction * 18, control2Y: -92 };
 }
 
-/** Creates a cyclic gait for the active actor: 12 frames for run and 24 frames for walk at 24 FPS. Existing keys are preserved unless they collide. */
+/** Creates a cyclic gait for the active actor: 12 frames for run and 24 frames for walk at the current source rate. Existing keys are preserved unless they collide. */
 export function createWalkCycleKeyframes(
   actor: CharacterId,
   startFrame: number,

@@ -10,13 +10,28 @@ function openDatabase(): Promise<IDBDatabase> {
       return;
     }
     const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
+    let settled = false;
     request.onupgradeneeded = () => {
       const database = request.result;
       if (!database.objectStoreNames.contains(STORE_NAME)) database.createObjectStore(STORE_NAME, { keyPath: "id" });
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("Unable to open audio asset storage."));
-    request.onblocked = () => reject(new Error("Audio asset storage upgrade is blocked by another tab."));
+    request.onsuccess = () => {
+      // An upgrade can be reported as blocked and later still succeed after the
+      // other tab closes. Do not leak the late database connection.
+      if (settled) { request.result.close(); return; }
+      settled = true;
+      resolve(request.result);
+    };
+    request.onerror = () => {
+      if (settled) return;
+      settled = true;
+      reject(request.error ?? new Error("Unable to open audio asset storage."));
+    };
+    request.onblocked = () => {
+      if (settled) return;
+      settled = true;
+      reject(new Error("Audio asset storage upgrade is blocked by another tab."));
+    };
   });
 }
 

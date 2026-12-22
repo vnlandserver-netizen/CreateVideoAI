@@ -7,10 +7,11 @@ export const runtime = "nodejs";
 export const maxDuration = 60;
 
 const schema = z.object({
+  frameRate: z.union([z.literal(24), z.literal(27), z.literal(30)]).default(30),
   title: z.string().max(100).default("Untitled scene"),
-  frames: z.array(z.object({ frame: z.number().int().min(0).max(1440), imageDataUrl: z.string().max(450_000) })).min(2).max(8),
+  frames: z.array(z.object({ frame: z.number().int().min(0).max(1800), imageDataUrl: z.string().max(450_000) })).min(2).max(8),
   motionMetrics: z.array(z.object({
-    fromFrame: z.number().int().min(0).max(1440), toFrame: z.number().int().min(0).max(1440),
+    fromFrame: z.number().int().min(0).max(1800), toFrame: z.number().int().min(0).max(1800),
     dx: z.number().min(-16).max(16), dy: z.number().min(-16).max(16),
     magnitude: z.number().min(0).max(24), confidence: z.number().min(0).max(1), gridPoints: z.number().int().min(0).max(1600)
   })).max(7).optional()
@@ -40,7 +41,7 @@ function extractChatText(payload: unknown): { text: string; finishReason?: strin
 const fallback = z.object({
   score: z.number().int().min(0).max(100),
   summary: z.string().min(1).max(600),
-  issues: z.array(z.object({ severity: z.enum(["critical", "major", "minor", "info"]), frame: z.number().int().min(0).max(1440), category: z.enum(["continuity", "composition", "pose", "camera", "environment", "rendering", "other"]), problem: z.string().min(1).max(240), recommendation: z.string().min(1).max(300) })).max(16),
+  issues: z.array(z.object({ severity: z.enum(["critical", "major", "minor", "info"]), frame: z.number().int().min(0).max(1800), category: z.enum(["continuity", "composition", "pose", "camera", "environment", "rendering", "other"]), problem: z.string().min(1).max(240), recommendation: z.string().min(1).max(300) })).max(16),
   strengths: z.array(z.string().max(180)).max(8)
 });
 
@@ -84,7 +85,7 @@ export async function POST(request: Request) {
   const content = [
     { type: "text", text: `Act as a professional animation film editor and visual continuity supervisor. Analyze the following rendered keyframes from scene "${parsed.data.title}" in temporal order. Evaluate all twelve animation principles where visible: squash and stretch, anticipation, staging, pose-to-pose clarity, follow-through, slow-in/slow-out, arcs, secondary action, timing, exaggeration, solid form and appeal. Also evaluate silhouette readability, acting intent, physical weight, contact/reaction continuity, camera composition, visual artifacts, environment consistency and object permanence. Distinguish visible evidence from aspects that cannot be judged from still samples. Do not infer invisible in-between frames. Report only visible evidence. ${motionText} Return exactly valid JSON matching this schema: {"score":0-100,"summary":"...","issues":[{"severity":"critical|major|minor|info","frame":0,"category":"continuity|composition|pose|camera|environment|rendering|other","problem":"...","recommendation":"..."}],"strengths":["..."]}. If a frame is visually unclear, state that limitation rather than inventing details.` },
     ...parsed.data.frames.flatMap((frame) => [
-      { type: "text", text: `Rendered frame ${frame.frame} at 24 FPS:` },
+      { type: "text", text: `Rendered frame ${frame.frame} at ${parsed.data.frameRate} FPS:` },
       { type: "image_url", image_url: { url: frame.imageDataUrl, detail: "high" } }
     ])
   ];

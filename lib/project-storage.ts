@@ -3,6 +3,7 @@ import { normalizeBeatMetadata } from "@/lib/beat-metadata";
 import { DEFAULT_CHARACTER_PROPORTIONS, normalizeCharacterProportions } from "@/lib/rig-geometry";
 import { DEFAULT_CHARACTER_LOOKS, normalizeCharacterLook } from "@/lib/character-design";
 import { CAMERA_ANGLES, CAMERA_MOVES, CAMERA_SHOTS, normalizeCameraKeyframes } from "@/lib/camera";
+import { normalizeFrameRate } from "@/lib/frame-rate";
 
 export interface SavedAudioAsset {
   id: string;
@@ -54,7 +55,7 @@ const isText = (value: unknown): value is string => typeof value === "string";
 const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 const isActor = (value: unknown): value is CharacterId => value === "vector" || value === "raze";
 export const MAX_PROJECT_JSON_BYTES = 5 * 1024 * 1024;
-const MAX_PROJECT_FRAMES = 60 * 24;
+const MAX_PROJECT_FRAMES = 60 * 30;
 
 function isPoint(value: unknown): value is { x: number; y: number } {
   return isRecord(value)
@@ -67,6 +68,25 @@ function isPose(value: unknown): value is RigPose {
   if (value.facing !== undefined && value.facing !== 1 && value.facing !== -1) return false;
   if (value.deformX !== undefined && (!isNumber(value.deformX) || value.deformX < 0.78 || value.deformX > 1.24)) return false;
   if (value.deformY !== undefined && (!isNumber(value.deformY) || value.deformY < 0.78 || value.deformY > 1.24)) return false;
+  for (const key of ["torsoBend", "shoulderTilt"] as const) {
+    const limit = key === "torsoBend" ? 32 : 30;
+    if (value[key] !== undefined && (!isNumber(value[key]) || Math.abs(value[key]) > limit)) return false;
+  }
+  for (const key of ["headDeformX", "headDeformY"] as const) {
+    if (value[key] !== undefined && (!isNumber(value[key]) || value[key] < 0.72 || value[key] > 1.35)) return false;
+  }
+  for (const key of ["leftArmCurve", "rightArmCurve", "leftLegCurve", "rightLegCurve"] as const) {
+    if (value[key] !== undefined && (!isNumber(value[key]) || Math.abs(value[key]) > 24)) return false;
+  }
+  for (const key of ["leftHandSplay", "rightHandSplay"] as const) {
+    if (value[key] !== undefined && (!isNumber(value[key]) || value[key] < 0 || value[key] > 1)) return false;
+  }
+  for (const key of ["neckRotation", "pelvisRotation", "leftWristRotation", "rightWristRotation", "leftAnkleRotation", "rightAnkleRotation"] as const) {
+    if (value[key] !== undefined && (!isNumber(value[key]) || value[key] < -180 || value[key] > 180)) return false;
+  }
+  for (const key of ["leftFootRoll", "rightFootRoll", "leftToeAngle", "rightToeAngle"] as const) {
+    if (value[key] !== undefined && (!isNumber(value[key]) || value[key] < -70 || value[key] > 70)) return false;
+  }
   if ((value.rootX as number) < -200 || (value.rootX as number) > 1160) return false;
   if ((value.rootY as number) < -100 || (value.rootY as number) > 640) return false;
   return POSE_KEYS.filter((key) => key !== "rootX" && key !== "rootY")
@@ -108,7 +128,12 @@ function isRigKeyframe(value: unknown, durationFrames: number): value is RigKeyf
     && isFootLocks(value.footLocks)
     && (value.footLocksMode === undefined || value.footLocksMode === "automatic" || value.footLocksMode === "manual")
     && (value.overlap === undefined || typeof value.overlap === "boolean")
-    && (value.motionCurve === undefined || isMotionCurve(value.motionCurve));
+    && (value.motionCurve === undefined || isMotionCurve(value.motionCurve))
+    && (value.easingCurve === undefined || (isRecord(value.easingCurve)
+      && isNumber(value.easingCurve.x1) && value.easingCurve.x1 >= 0 && value.easingCurve.x1 <= 1
+      && isNumber(value.easingCurve.y1) && value.easingCurve.y1 >= -1 && value.easingCurve.y1 <= 2
+      && isNumber(value.easingCurve.x2) && value.easingCurve.x2 >= 0 && value.easingCurve.x2 <= 1
+      && isNumber(value.easingCurve.y2) && value.easingCurve.y2 >= -1 && value.easingCurve.y2 <= 2));
 }
 
 function isBeat(value: unknown, durationFrames: number): value is AnimationBeat {
@@ -135,6 +160,10 @@ function isBeat(value: unknown, durationFrames: number): value is AnimationBeat 
     && (value.reaction === undefined || REACTIONS.includes(String(value.reaction)))
     && (value.trajectory === undefined || TRAJECTORIES.includes(String(value.trajectory)))
     && (value.contactRatio === undefined || (isNumber(value.contactRatio) && value.contactRatio >= 0.35 && value.contactRatio <= 0.85))
+    && (value.attackLimb === undefined || ["left-hand", "right-hand", "left-foot", "right-foot", "both-hands", "weapon", "body"].includes(String(value.attackLimb)))
+    && (value.targetRegion === undefined || ["head", "upper-body", "core", "left-arm", "right-arm", "left-leg", "right-leg", "environment"].includes(String(value.targetRegion)))
+    && (value.contactOutcome === undefined || ["hit", "blocked", "glancing", "dodged", "clash", "miss"].includes(String(value.contactOutcome)))
+    && (value.hitStopFrames === undefined || (Number.isInteger(value.hitStopFrames) && (value.hitStopFrames as number) >= 0 && (value.hitStopFrames as number) <= 12))
     && (value.vfx === undefined || (Array.isArray(value.vfx) && value.vfx.length <= 8 && value.vfx.every((cue) => VFX_CUES.includes(String(cue)))) )
     && (value.sound === undefined || SOUND_CUES.includes(String(value.sound)))
     && (value.environmentAction === undefined || ENVIRONMENT_ACTIONS.includes(String(value.environmentAction)))
@@ -149,14 +178,26 @@ function isBeat(value: unknown, durationFrames: number): value is AnimationBeat 
     ));
 }
 
-function isScene(value: unknown): value is AnimationScene {
+function isScene(value: unknown, maxFrames: number, frameRate: number): value is AnimationScene {
   if (!isRecord(value)
     || !isText(value.id) || value.id.trim().length < 1 || value.id.length > 120
     || !isText(value.title) || value.title.trim().length < 1 || value.title.length > 100
     || !isText(value.summary) || value.summary.trim().length < 1 || value.summary.length > 500
     || !isNumber(value.durationFrames) || !Number.isInteger(value.durationFrames)
-    || value.durationFrames < 24 || value.durationFrames > MAX_PROJECT_FRAMES
+    || value.durationFrames < frameRate || value.durationFrames > maxFrames
     || !Array.isArray(value.beats) || value.beats.length < 1 || value.beats.length > 32) return false;
+  if (value.shotType !== undefined && !["establishing", "wide", "medium", "close-up", "insert", "reaction"].includes(String(value.shotType))) return false;
+  if (value.transition !== undefined && !["cut", "dissolve", "whip-pan", "match-cut", "fade"].includes(String(value.transition))) return false;
+  if (value.animaticStatus !== undefined && !["draft", "review", "approved"].includes(String(value.animaticStatus))) return false;
+  if (value.shotNotes !== undefined && (!isText(value.shotNotes) || value.shotNotes.length > 1200)) return false;
+  if (value.animaticChecks !== undefined) {
+    const checks = value.animaticChecks;
+    if (!isRecord(checks) || !["composition", "screenDirection", "timing", "tempSound"].every((key) => typeof checks[key] === "boolean")) return false;
+  }
+  if (value.animaticStatus === "approved") {
+    const checks = isRecord(value.animaticChecks) ? value.animaticChecks : null;
+    if (!checks || !["composition", "screenDirection", "timing", "tempSound"].every((key) => checks[key] === true)) return false;
+  }
   if (!value.beats.every((beat) => isBeat(beat, value.durationFrames as number))) return false;
   if (value.environment !== undefined && !ENVIRONMENTS.includes(String(value.environment))) return false;
   if (value.environmentProps !== undefined) {
@@ -291,7 +332,7 @@ function isScene(value: unknown): value is AnimationScene {
     if (orderedBeats[index].startFrame < orderedBeats[index - 1].endFrame) return false;
   }
   if (value.rigKeyframes !== undefined) {
-    if (!Array.isArray(value.rigKeyframes) || value.rigKeyframes.length > (MAX_PROJECT_FRAMES + 1) * 2 || !value.rigKeyframes.every((keyframe) => isRigKeyframe(keyframe, value.durationFrames as number))) return false;
+    if (!Array.isArray(value.rigKeyframes) || value.rigKeyframes.length > (maxFrames + 1) * 2 || !value.rigKeyframes.every((keyframe) => isRigKeyframe(keyframe, value.durationFrames as number))) return false;
     const keyframes = value.rigKeyframes as RigKeyframe[];
     if (new Set(keyframes.map((keyframe) => keyframe.id)).size !== keyframes.length) return false;
     if (new Set(keyframes.map((keyframe) => `${keyframe.actor}:${keyframe.frame}`)).size !== keyframes.length) return false;
@@ -304,7 +345,9 @@ function isCharacterProportionSet(value: unknown): value is CharacterProportionS
   return (["vector", "raze"] as const).every((actor) => {
     const item = value[actor];
     if (!isRecord(item)) return false;
-    return ["headScale", "torsoScale", "armScale", "legScale", "limbScale"].every((key) => isNumber(item[key]) && item[key] >= 0.65 && item[key] <= 1.45);
+    const required = ["headScale", "torsoScale", "armScale", "legScale", "limbScale"].every((key) => isNumber(item[key]) && item[key] >= 0.65 && item[key] <= 1.45);
+    const optional = ["upperArmScale", "forearmScale", "upperLegScale", "lowerLegScale", "shoulderWidth", "handScale", "footScale", "neckScale"];
+    return required && optional.every((key) => item[key] === undefined || (isNumber(item[key]) && item[key] >= 0.65 && item[key] <= 1.45));
   });
 }
 
@@ -315,25 +358,26 @@ function isCharacterLookSet(value: unknown): value is CharacterLookSet {
     return isRecord(item)
       && isText(item.accentColor) && /^#[0-9a-fA-F]{6}$/.test(item.accentColor)
       && ["none", "eyes", "visor", "angry"].includes(String(item.faceStyle))
-      && ["fist", "open", "blade", "energy"].includes(String(item.handStyle));
+      && ["fist", "open", "blade", "energy"].includes(String(item.handStyle))
+      && (item.bodyStyle === undefined || ["fluid", "classic", "heavy"].includes(String(item.bodyStyle)));
   });
 }
 
-function isSavedAudioAsset(value: unknown): value is SavedAudioAsset {
+function isSavedAudioAsset(value: unknown, maxFrames = MAX_PROJECT_FRAMES): value is SavedAudioAsset {
   return isRecord(value)
     && isText(value.id) && value.id.trim().length > 0 && value.id.length <= 120
     && isText(value.name) && value.name.length > 0 && value.name.length <= 120
     && isNumber(value.volume) && value.volume >= 0 && value.volume <= 1
-    && isNumber(value.startFrame) && Number.isInteger(value.startFrame) && value.startFrame >= 0 && value.startFrame <= MAX_PROJECT_FRAMES
+    && isNumber(value.startFrame) && Number.isInteger(value.startFrame) && value.startFrame >= 0 && value.startFrame <= maxFrames
     && (value.sceneId === undefined || (isText(value.sceneId) && value.sceneId.length <= 120))
     && (value.dataBase64 === undefined || (isText(value.dataBase64) && value.dataBase64.length > 0 && value.dataBase64.length <= 16 * 1024 * 1024 && value.dataBase64.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(value.dataBase64)));
 }
 
-function isSavedAudioTracks(value: unknown): value is SavedAudioTracks {
+function isSavedAudioTracks(value: unknown, maxFrames = MAX_PROJECT_FRAMES): value is SavedAudioTracks {
   if (!isRecord(value) || !Array.isArray(value.foley) || value.foley.length > 24) return false;
-  if (value.music !== undefined && !isSavedAudioAsset(value.music)) return false;
-  if (value.dialogue !== undefined && !isSavedAudioAsset(value.dialogue)) return false;
-  if (!value.foley.every(isSavedAudioAsset)) return false;
+  if (value.music !== undefined && !isSavedAudioAsset(value.music, maxFrames)) return false;
+  if (value.dialogue !== undefined && !isSavedAudioAsset(value.dialogue, maxFrames)) return false;
+  if (!value.foley.every((asset) => isSavedAudioAsset(asset, maxFrames))) return false;
   const tracks = [value.music, value.dialogue, ...value.foley].filter(isSavedAudioAsset);
   if (new Set(tracks.map((track) => track.id)).size !== tracks.length) return false;
   const embeddedBytes = tracks.reduce((sum, track) => sum + (track.dataBase64?.length ?? 0), 0);
@@ -347,9 +391,12 @@ export function parseSavedProject(raw: string, maxBytes = MAX_PROJECT_JSON_BYTES
   try {
     const value: unknown = JSON.parse(raw);
     if (!isRecord(value) || !isRecord(value.storyboard)) return null;
-    if (value.audioTracks !== undefined && !isSavedAudioTracks(value.audioTracks)) return null;
     const source = value.storyboard;
-    if (!Array.isArray(source.scenes) || source.scenes.length < 1 || source.scenes.length > 6 || !source.scenes.every(isScene)) return null;
+    if (source.frameRate !== undefined && ![24, 27, 30].includes(Number(source.frameRate))) return null;
+    const frameRate = normalizeFrameRate(source.frameRate, 24);
+    const maxProjectFrames = 60 * frameRate;
+    if (value.audioTracks !== undefined && !isSavedAudioTracks(value.audioTracks, maxProjectFrames)) return null;
+    if (!Array.isArray(source.scenes) || source.scenes.length < 1 || source.scenes.length > 6 || !source.scenes.every((scene) => isScene(scene, maxProjectFrames, frameRate))) return null;
     const rawScenes = source.scenes as AnimationScene[];
     if (new Set(rawScenes.map((scene) => scene.id)).size !== rawScenes.length) return null;
     // Migrate v0.1-v0.4 beats to executable combat metadata when a project is opened.
@@ -359,14 +406,15 @@ export function parseSavedProject(raw: string, maxBytes = MAX_PROJECT_JSON_BYTES
       cameraKeyframes: normalizeCameraKeyframes(scene.cameraKeyframes, scene.durationFrames - 1)
     }));
     const totalFrames = scenes.reduce((sum, scene) => sum + scene.durationFrames, 0);
-    if (totalFrames < 1 || totalFrames > MAX_PROJECT_FRAMES) return null;
-    const durationFromScenes = totalFrames / 24;
+    if (totalFrames < 1 || totalFrames > maxProjectFrames) return null;
+    const durationFromScenes = totalFrames / frameRate;
     const durationSeconds = durationFromScenes;
 
     const storyboard: Storyboard = {
       title: isText(source.title) && source.title.trim() ? source.title.trim().slice(0, 100) : "Recovered animation",
       logline: isText(source.logline) && source.logline.trim() ? source.logline.trim().slice(0, 320) : "Recovered local project.",
       durationSeconds,
+      frameRate,
       characters: ["vector", "raze"],
       scenes
     };

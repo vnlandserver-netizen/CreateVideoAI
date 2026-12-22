@@ -9,7 +9,7 @@ export const DIRECTOR_SKILLS = [
     id: "2d-animation",
     label: "2D animation craft",
     description: "Anticipation, key poses, arcs, overlap, follow-through and impact timing.",
-    instructions: `2D ANIMATION SKILL: Apply all 12 classical animation principles deliberately: squash and stretch, anticipation, staging, straight-ahead/pose-to-pose planning, follow-through, slow-in/slow-out, arcs, secondary action, timing, exaggeration, solid drawing/form and appeal. Use strong readable key poses; brief anticipation; decisive action; contact; recoil; follow-through; settle. Make silhouettes readable at thumbnail size and preserve volume when limbs overlap, twist or foreshorten. Use arcs for hands, feet, head and root travel; transfer weight through hips and planted feet; add overshoot, counterbalance and recovery. Give the head, torso, hands and feet intentional acting rather than relying on root movement alone. Use hand-authored extreme poses and breakdowns where procedural interpolation looks mechanical. Use 1–3 frame accents only where helpful; preserve real-time 24 FPS playback. Do not create motion by teleporting root positions. Vary timing and spacing; do not make every movement linear.`
+    instructions: `2D ANIMATION SKILL: Apply all 12 classical animation principles deliberately: squash and stretch, anticipation, staging, straight-ahead/pose-to-pose planning, follow-through, slow-in/slow-out, arcs, secondary action, timing, exaggeration, solid drawing/form and appeal. Use strong readable key poses; brief anticipation; decisive action; contact; recoil; follow-through; settle. Make silhouettes readable at thumbnail size and preserve volume when limbs overlap, twist or foreshorten. Use arcs for hands, feet, head and root travel; transfer weight through hips and planted feet; add overshoot, counterbalance and recovery. Give the head, torso, hands and feet intentional acting rather than relying on root movement alone. Use hand-authored extreme poses and breakdowns where procedural interpolation looks mechanical. Use 1–3 frame accents only where helpful; preserve real-time project-FPS playback. Do not create motion by teleporting root positions. Vary timing and spacing; do not make every movement linear.`
   },
   {
     id: "combat-choreography",
@@ -57,7 +57,7 @@ export const DIRECTOR_SKILLS = [
     id: "editing-rhythm",
     label: "Editing & rhythm",
     description: "Shot variation, inserts, transitions, escalation and visual continuity.",
-    instructions: `EDITING-RHYTHM SKILL: Alternate wide geography, medium action coverage and motivated close inserts. Cut on movement, impact or clear changes of intention. Do not repeat the same shot size for every beat. Reserve a readable establishing shot, at least one dynamic reframing, and a final payoff composition. Keep 24 FPS real-time motion; no arbitrary slow motion or speed ramps. Use brief impact accents rather than prolonged freezes.`
+    instructions: `EDITING-RHYTHM SKILL: Alternate wide geography, medium action coverage and motivated close inserts. Cut on movement, impact or clear changes of intention. Do not repeat the same shot size for every beat. Reserve a readable establishing shot, at least one dynamic reframing, and a final payoff composition. Keep project-FPS real-time motion; no arbitrary slow motion or speed ramps. Use brief impact accents rather than prolonged freezes.`
   }
 ] as const;
 

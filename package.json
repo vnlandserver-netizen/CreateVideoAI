@@ -1,6 +1,6 @@
 {
   "name": "stickforge-ai",
-  "version": "2.5.0",
+  "version": "2.7.0",
   "private": true,
   "packageManager": "npm@10.9.2",
   "engines": {
@@ -14,7 +14,7 @@
     "lint": "npm run typecheck",
     "typecheck": "tsc --noEmit",
     "check": "npm run test && npm run typecheck && npm run build",
-    "test": "npm run test:syntax && npm run test:import-graph && npm run test:bounded-response && npm run test:motion-engine && npm run test:animation-dynamics && npm run test:default-storyboard && npm run test:rig && npm run test:project && npm run test:storyboard && npm run test:beats && npm run test:metadata && npm run test:audio && npm run test:security && npm run test:groq-config && npm run test:generation-contract && npm run test:deployment-config && npm run test:vfx && npm run test:project-file && npm run test:scenes && npm run test:advanced-toolkit && npm run test:combat-engine && npm run test:combo-library && npm run test:gif-encoder && npm run test:proportions && npm run test:audio-engine && npm run test:audio-track-timing && npm run test:ai-review && npm run test:scene-quality && npm run test:sprite-sheet && npm run test:director-skills && npm run test:camera && npm run test:environment-motion && npm run test:media-pipeline && npm run test:export-timing && npm run test:runway-prompt && npm run test:combat-impact && npm run test:vision-sampling && npm run test:motion-analysis && npm run test:cinematic-camera && npm run test:vector-drawing && npm run test:drawing-cel && npm run test:audio-project && npm run test:rigid-body-physics && npm run test:character-style && npm run test:scene-regeneration && npm run test:environment-joints",
+    "test": "node scripts/run-regression-suite.cjs",
     "test:syntax": "node scripts/test-source-syntax.cjs",
     "test:rig": "node scripts/test-rig-engine.cjs",
     "test:motion-engine": "node scripts/test-motion-engine.cjs",
@@ -63,7 +63,13 @@
     "test:e2e:chromium": "playwright test --project=chromium",
     "test:e2e:edge": "playwright test --project=msedge",
     "test:scene-regeneration": "node scripts/test-scene-regeneration.cjs",
-    "test:environment-joints": "node scripts/test-environment-joints.cjs"
+    "test:environment-joints": "node scripts/test-environment-joints.cjs",
+    "test:export-archive": "node scripts/test-export-archive.cjs",
+    "test:offline-audio-mix": "node scripts/test-offline-audio-mix.cjs",
+    "test:fight-choreography": "node scripts/test-fight-choreography.cjs",
+    "test:timeline-operations": "node scripts/test-timeline-operations.cjs",
+    "test:audio-hitstop": "node scripts/test-audio-hitstop.cjs",
+    "test:craft-review": "node scripts/test-animation-craft-review.cjs"
   },
   "dependencies": {
     "lucide-react": "1.92.0",
