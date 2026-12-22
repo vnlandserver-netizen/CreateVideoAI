@@ -32,6 +32,12 @@ assert.ok(travelVisual.deformX > 1 && travelVisual.deformY < 1, "fast travel sho
 assert.ok(visual.deformX < travelVisual.deformX && visual.deformY > travelVisual.deformY, "contact should compress the body relative to the travel stretch");
 assert.ok(visual.deformX <= 1.22 && visual.deformY >= 0.82, "secondary deformation must remain within rig storage limits");
 assert.ok(Number.isFinite(visual.leftUpperArm) && Number.isFinite(visual.rightUpperArm));
+assert.notEqual(visual.neckRotation, current.neckRotation, "neck should lag slightly behind torso acceleration");
+assert.notEqual(visual.spineRotation, current.spineRotation, "spine should counter-rotate to avoid a rigid one-piece torso");
+assert.notEqual(visual.pelvisRotation, current.pelvisRotation, "pelvis should carry a restrained follow-through offset");
+assert.notEqual(visual.leftWristRotation, current.leftWristRotation, "left wrist should continue through the torso turn");
+assert.notEqual(visual.rightAnkleRotation, current.rightAnkleRotation, "ankles should react to vertical movement and landing without altering leg IK");
+assert.equal(visual.leftThigh, current.leftThigh, "secondary dynamics must not override planted-leg IK channels");
 const untouched = deriveSecondaryMotionPose(undefined, undefined, current, "vector", 1);
 assert.deepEqual(untouched, current, "the first frame must preserve the authored pose without a velocity sample");
 assert.equal(getImpactEnvelope(10, 10, 2), 1);

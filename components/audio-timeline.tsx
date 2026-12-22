@@ -2,10 +2,12 @@
 
 import { AudioLines, Music2, Upload, Volume2, X } from "lucide-react";
 import { useRef } from "react";
-import type { AnimationBeat, SoundCue } from "@/lib/types";
+import type { AnimationBeat, FrameRate, SoundCue } from "@/lib/types";
 import { normalizeBeatMetadata } from "@/lib/beat-metadata";
+import { mapSourceFrameToOutputFrame } from "@/lib/fight-choreography";
 
 interface AudioTimelineProps {
+  frameRate: FrameRate;
   beats: AnimationBeat[];
   durationFrames: number;
   selectedBeatId: string | null;
@@ -32,7 +34,7 @@ interface AudioTimelineProps {
 
 const SOUNDS: SoundCue[] = ["none", "whoosh", "punch", "kick", "block", "energy", "explosion", "footstep"];
 
-export function AudioTimeline({ beats, durationFrames, selectedBeatId, masterVolume, onMasterVolumeChange, onSelectBeat, onUpdateBeat, onPreviewSound, musicTrackName, dialogueTrackName, foleyTracks, foleyTrackCount, unassignedFoleyTracks, musicVolume, dialogueVolume, onImportAudio, onClearAudio, onTrackVolumeChange, onRemoveFoleyTrack, onAssignFoleyTrack, onFoleyVolumeChange, onFoleyStartFrameChange }: AudioTimelineProps) {
+export function AudioTimeline({ frameRate, beats, durationFrames, selectedBeatId, masterVolume, onMasterVolumeChange, onSelectBeat, onUpdateBeat, onPreviewSound, musicTrackName, dialogueTrackName, foleyTracks, foleyTrackCount, unassignedFoleyTracks, musicVolume, dialogueVolume, onImportAudio, onClearAudio, onTrackVolumeChange, onRemoveFoleyTrack, onAssignFoleyTrack, onFoleyVolumeChange, onFoleyStartFrameChange }: AudioTimelineProps) {
   const musicInputRef = useRef<HTMLInputElement>(null);
   const dialogueInputRef = useRef<HTMLInputElement>(null);
   const foleyInputRef = useRef<HTMLInputElement>(null);
@@ -46,7 +48,7 @@ export function AudioTimeline({ beats, durationFrames, selectedBeatId, masterVol
       <p className="panel-description">Combat sound cues are scheduled against the film frame clock. Select a cue to edit its type and impact intensity.</p>
       <label className="audio-master-volume"><span><Volume2 size={14} /> MASTER SFX VOLUME</span><input type="range" min={0} max={1} step={0.05} value={masterVolume} onChange={(event) => onMasterVolumeChange(Number(event.target.value))} /><output>{Math.round(masterVolume * 100)}%</output></label>
       <div className="external-audio-tracks">
-        <div className="subsection-heading"><strong>MUSIC & DIALOGUE TRACKS</strong><span>Session assets</span></div>
+        <div className="subsection-heading"><strong>MUSIC & DIALOGUE TRACKS</strong><span>Project audio</span></div>
         <div className="external-audio-track">
           <input ref={musicInputRef} type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac" hidden onChange={(event) => { handleFile("music", event.target.files?.[0]); event.currentTarget.value = ""; }} />
           <div className="external-audio-track-head"><Music2 size={14}/><strong>MUSIC</strong><span title={musicTrackName || "No track"}>{musicTrackName || "No music imported"}</span><button type="button" className="icon-button" aria-label="Import music" onClick={() => musicInputRef.current?.click()}><Upload size={13}/></button>{musicTrackName ? <button type="button" className="icon-button danger" aria-label="Remove music" onClick={() => onClearAudio("music")}><X size={13}/></button> : null}</div>
@@ -63,7 +65,7 @@ export function AudioTimeline({ beats, durationFrames, selectedBeatId, masterVol
           {foleyTracks.length ? foleyTracks.map((track) => <div className="foley-clip-row" key={track.id}>
             <div className="external-audio-track-head"><strong title={track.name}>{track.name}</strong><button type="button" className="icon-button danger" aria-label={`Remove ${track.name}`} onClick={() => onRemoveFoleyTrack(track.id)}><X size={13}/></button></div>
             <label className="external-audio-volume"><span>Volume</span><input type="range" min={0} max={1} step={0.05} value={track.volume} onChange={(event) => onFoleyVolumeChange(track.id, Number(event.target.value))}/><output>{Math.round(track.volume * 100)}%</output></label>
-            <label className="external-audio-volume"><span>Start</span><input type="range" min={0} max={Math.max(0, durationFrames - 1)} step={1} value={Math.min(track.startFrame, Math.max(0, durationFrames - 1))} onChange={(event) => onFoleyStartFrameChange(track.id, Number(event.target.value))}/><output>F{track.startFrame}</output></label>
+            <label className="external-audio-volume"><span>Start (output)</span><input type="range" min={0} max={Math.max(0, durationFrames - 1)} step={1} value={Math.min(track.startFrame, Math.max(0, durationFrames - 1))} onChange={(event) => onFoleyStartFrameChange(track.id, Number(event.target.value))}/><output>F{track.startFrame}</output></label>
           </div>) : <p className="empty-hint">No Foley clips yet. Generate AI Foley in the Visual Generation panel or import an audio file.</p>}
           {unassignedFoleyTracks.length ? <div className="foley-unassigned-list" role="group" aria-label="Unassigned Foley clips">
             <div className="subsection-heading"><strong>UNASSIGNED CLIPS</strong><span>Owning scene deleted or unavailable</span></div>
@@ -74,14 +76,14 @@ export function AudioTimeline({ beats, durationFrames, selectedBeatId, masterVol
             </div>)}
           </div> : null}
         </div>
-        <p className="panel-description">Up to 24 Foley clips are mixed independently with individual gain and scene-local start frame. Clips follow their scene when scenes are reordered. Imported and generated audio is session-only; re-import it after reloading.</p>
+        <p className="panel-description">Up to 24 Foley clips are mixed independently with individual gain and scene-local start frame. Clips follow their scene when scenes are reordered. Imported and generated audio is autosaved in this browser when IndexedDB is available. Portable .stickforge exports embed the audio files so the project can be moved to another browser or computer.</p>
       </div>
-      <div className="audio-track-ruler"><span>00:00</span><span>{(durationFrames / 24).toFixed(1)}s</span></div>
+      <div className="audio-track-ruler"><span>00:00</span><span>{(durationFrames / frameRate).toFixed(1)}s</span></div>
       <div className="audio-track-lane">
-        {soundBeats.map((beat) => <button key={beat.id} className={`audio-cue-marker ${selectedBeatId === beat.id ? "selected" : ""}`} style={{ left: `${(beat.startFrame / Math.max(1, durationFrames)) * 100}%` }} title={`${beat.sound} · frame ${beat.startFrame}`} onClick={() => onSelectBeat(beat)}><span>{beat.sound}</span></button>)}
+        {soundBeats.map((beat) => <button key={beat.id} className={`audio-cue-marker ${selectedBeatId === beat.id ? "selected" : ""}`} style={{ left: `${(mapSourceFrameToOutputFrame(beat.startFrame, beats) / Math.max(1, durationFrames)) * 100}%` }} title={`${beat.sound} · output frame ${mapSourceFrameToOutputFrame(beat.startFrame, beats)}`} onClick={() => onSelectBeat(beat)}><span>{beat.sound}</span></button>)}
       </div>
       <div className="audio-event-list">
-        {soundBeats.length ? soundBeats.map((beat) => <button key={beat.id} className={`audio-event-row ${selectedBeatId === beat.id ? "selected" : ""}`} onClick={() => onSelectBeat(beat)}><span className="audio-event-frame">F{beat.startFrame + Math.round((beat.endFrame - beat.startFrame) * beat.contactRatio)}</span><strong>{beat.sound}</strong><small>{beat.action}</small><span className="audio-event-level">{beat.impact}/5</span></button>) : <p className="empty-hint">No sound cues yet. Select a beat and assign an SFX.</p>}
+        {soundBeats.length ? soundBeats.map((beat) => <button key={beat.id} className={`audio-event-row ${selectedBeatId === beat.id ? "selected" : ""}`} onClick={() => onSelectBeat(beat)}><span className="audio-event-frame">F{mapSourceFrameToOutputFrame(beat.startFrame + Math.round((beat.endFrame - beat.startFrame) * beat.contactRatio), beats)}</span><strong>{beat.sound}</strong><small>{beat.action}</small><span className="audio-event-level">{beat.impact}/5</span></button>) : <p className="empty-hint">No sound cues yet. Select a beat and assign an SFX.</p>}
       </div>
       {selected ? <div className="audio-edit-card">
         <div className="subsection-heading"><strong>Selected beat audio</strong><span>F{selected.startFrame}–{selected.endFrame}</span></div>

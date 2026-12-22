@@ -45,6 +45,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, SetStateAction } from "react";
 import { AnimationPreview, renderAnimationFrameToCanvas } from "@/components/animation-preview";
 import { RigEditor } from "@/components/rig-editor";
+import { DopeSheet } from "@/components/dope-sheet";
 import { AudioTimeline } from "@/components/audio-timeline";
 import { SpriteSheetEditor } from "@/components/sprite-sheet-editor";
 import { FrameDrawingEditor } from "@/components/frame-drawing-editor";
@@ -55,9 +56,11 @@ import { compileBeatsToKeyframes, ensureRigKeyframes, evaluateRigFootLocks, eval
 import { DEFAULT_CHARACTER_PROPORTIONS, getRigGeometry, normalizeCharacterProportions } from "@/lib/rig-geometry";
 import { DEFAULT_CHARACTER_LOOKS, evaluateCharacterStyle, normalizeCharacterLook } from "@/lib/character-design";
 import { cloneRigKeyframes, findSelectedRigKeyframe, pasteRigKeyframes, retimeRigKeyframes } from "@/lib/keyframe-tools";
+import { rippleDeleteSceneFrames, rippleInsertSceneFrames } from "@/lib/timeline-operations";
+import { analyzeFightChoreography, getSceneOutputDurationFrames, mapOutputFrameToSourceFrame, mapSourceFrameToOutputFrame, removeHitStopOutputFrame, resolveOutputInsertSourceFrame } from "@/lib/fight-choreography";
 import { MAX_PROJECT_JSON_BYTES, parseSavedProject, type SavedAudioAsset, type SavedProject } from "@/lib/project-storage";
 import { audioTracksMetadata, audioTracksForPortableProject, base64ToArrayBuffer } from "@/lib/audio-project";
-import { deleteAudioAsset, loadAudioAsset, saveAudioAsset } from "@/lib/audio-asset-storage";
+import { loadAudioAsset, saveAudioAsset } from "@/lib/audio-asset-storage";
 import { preloadDrawingRasterCels } from "@/lib/drawing-raster";
 import { resolveDrawingStrokesAtFrame, resolveRasterDrawingDataAtFrame, resolveRasterLayersAtFrame } from "@/lib/drawing-cel";
 import { MAX_PROJECT_FILE_BYTES, parseProjectFile, projectFilename, serializeProjectFile } from "@/lib/project-file";
@@ -77,11 +80,15 @@ import { selectVisionSampleFrames } from "@/lib/vision-sampling";
 import { normalizeGenerationDurationSeconds } from "@/lib/storyboard-normalizer";
 import { isGroqApiKeyConfigured, isMediaApiKeyConfigured } from "@/lib/security";
 import { createCombatAudioBus, scheduleCombatAudio, type CombatAudioBus } from "@/lib/audio-engine";
+import { renderOfflineAudioMix } from "@/lib/offline-audio-mix";
+import { encodeAudioBufferToWav } from "@/lib/wav-encoder";
+import { createStoredZip } from "@/lib/zip-store";
 import { analyzeSceneQuality, type SceneQualityReport } from "@/lib/scene-quality";
 import { DIRECTOR_SKILLS, DEFAULT_DIRECTOR_SKILLS, toggleDirectorSkill, type DirectorSkillId } from "@/lib/director-skills";
 import { CAMERA_ANGLES, CAMERA_MOVES, CAMERA_SHOTS, SHOT_ZOOM, evaluateCamera, type CameraKeyframe } from "@/lib/camera";
 import { createAutoCinematicCameraPlan } from "@/lib/cinematic-camera";
 import { estimateOpticalFlowMotion, type FrameMotionMetric } from "@/lib/motion-analysis";
+import { DEFAULT_FRAME_RATE, getStoryboardFrameRate, convertStoryboardFrameRate, convertFrameIndexedEditorState, scaleAudioFrame, scaleFrameIndex } from "@/lib/frame-rate";
 import type { PointerEvent as ReactPointerEvent } from "react";
 
 const STORAGE_KEY = "stickforge-project-v4";
@@ -92,17 +99,36 @@ const EMPTY_MEDIA_API_KEYS: MediaApiKeys = { openRouter: "", runway: "", elevenL
 const LEGACY_STORAGE_KEY = "stickforge-project-v3";
 const OLDER_STORAGE_KEY = "stickforge-project-v2";
 const OLDEST_STORAGE_KEY = "stickforge-project-v1";
+const MAX_FRAME_SEQUENCE_BYTES = 512 * 1024 * 1024;
+const APP_VERSION = "2.7.0";
 const MODELS = [
   { value: "openai/gpt-oss-20b", label: "GPT-OSS 20B", hint: "Recommended · Fast structured output" },
   { value: "openai/gpt-oss-120b", label: "GPT-OSS 120B", hint: "More capable · May be slower" },
   { value: "qwen/qwen3.8-27b", label: "Qwen 3.8 27B", hint: "Preview · alternative structured output" },
 ];
 
-function formatTime(frame: number) {
-  const totalSeconds = frame / 24;
+function formatTime(frame: number, frameRate: number = DEFAULT_FRAME_RATE) {
+  const totalSeconds = frame / frameRate;
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
   return `${String(minutes).padStart(2, "0")}:${seconds.toFixed(1).padStart(4, "0")}`;
+}
+
+/** Resolve on the next paint, or shortly afterward if background tabs suspend RAF. */
+function waitForAnimationPaint(timeoutMs = 250): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let frameId = 0;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeoutId);
+      if (frameId) window.cancelAnimationFrame(frameId);
+      resolve();
+    };
+    const timeoutId = window.setTimeout(finish, timeoutMs);
+    frameId = window.requestAnimationFrame(finish);
+  });
 }
 
 function shortAction(action: string) {
@@ -140,29 +166,51 @@ function sampleAiReviewKeyframes(keyframes: RigKeyframe[], maxPerActor = 24) {
   }).map(({ frame, actor, label, pose }) => ({ frame, actor, label, pose }));
 }
 
-type ImportedAudioAsset = SavedAudioAsset & { data: ArrayBuffer };
+type ImportedAudioAsset = SavedAudioAsset & { data: ArrayBuffer; storagePersisted: boolean };
+type EditorHistorySnapshot = {
+  storyboard: Storyboard;
+  projectName: string;
+  characterProportions: CharacterProportionSet;
+  characterLooks: CharacterLookSet;
+  musicTrack: ImportedAudioAsset | null;
+  dialogueTrack: ImportedAudioAsset | null;
+  foleyTracks: ImportedAudioAsset[];
+  masterSfxVolume: number;
+  currentFrame: number;
+};
 
 async function restoreAudioAsset(asset: SavedAudioAsset): Promise<ImportedAudioAsset | null> {
   let data: ArrayBuffer | null = null;
-  if (asset.dataBase64) data = base64ToArrayBuffer(asset.dataBase64);
-  else data = await loadAudioAsset(asset.id);
-  if (!data?.byteLength) return null;
+  let storagePersisted = false;
   if (asset.dataBase64) {
-    try { await saveAudioAsset(asset.id, data); } catch { /* The portable file remains usable in this session. */ }
+    data = base64ToArrayBuffer(asset.dataBase64);
+    try {
+      await saveAudioAsset(asset.id, data);
+      storagePersisted = true;
+    } catch {
+      // A portable project remains editable in memory, but autosave must not
+      // replace its embedded audio with metadata-only references.
+    }
+  } else {
+    data = await loadAudioAsset(asset.id);
+    storagePersisted = Boolean(data?.byteLength);
   }
-  return { id: asset.id, name: asset.name, data, volume: asset.volume, startFrame: asset.startFrame, ...(asset.sceneId ? { sceneId: asset.sceneId } : {}) };
+  if (!data?.byteLength) return null;
+  return { id: asset.id, name: asset.name, data, storagePersisted, volume: asset.volume, startFrame: asset.startFrame, ...(asset.sceneId ? { sceneId: asset.sceneId } : {}) };
 }
 
 export function Studio() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const projectFileInputRef = useRef<HTMLInputElement | null>(null);
   const [storyboard, setStoryboard] = useState<Storyboard>(DEFAULT_STORYBOARD);
+  const frameRate = getStoryboardFrameRate(storyboard);
   const storyboardRef = useRef<Storyboard>(DEFAULT_STORYBOARD);
-  const historyRef = useRef<{ past: Storyboard[]; future: Storyboard[] }>({ past: [], future: [] });
+  const historyRef = useRef<{ past: EditorHistorySnapshot[]; future: EditorHistorySnapshot[] }>({ past: [], future: [] });
   const transactionRef = useRef(false);
   const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 });
   const [directManipulation, setDirectManipulation] = useState(true);
   const [showCollisions, setShowCollisions] = useState(false);
+  const [showDopeSheet, setShowDopeSheet] = useState(true);
 
   const refreshHistoryCounts = useCallback(() => {
     setHistoryCounts({ undo: historyRef.current.past.length, redo: historyRef.current.future.length });
@@ -170,21 +218,34 @@ export function Studio() {
 
   const setStoryboardTracked = useCallback((action: SetStateAction<Storyboard>) => {
     const previous = storyboardRef.current;
-    const next = typeof action === "function" ? (action as (current: Storyboard) => Storyboard)(previous) : action;
+    let next = typeof action === "function" ? (action as (current: Storyboard) => Storyboard)(previous) : action;
     if (next === previous) return;
+    const reviewSensitiveKeys = ["title", "summary", "durationFrames", "beats", "rigKeyframes", "cameraKeyframes", "environment", "environmentProps", "environmentJoints", "drawingCels", "characterStyleKeyframes"] as const;
+    next = {
+      ...next,
+      scenes: next.scenes.map((scene) => {
+        const before = previous.scenes.find((item) => item.id === scene.id);
+        const contentChanged = Boolean(before && reviewSensitiveKeys.some((key) => before[key] !== scene[key]));
+        if (before?.animaticStatus === "approved" && contentChanged) {
+          return { ...scene, animaticStatus: "review" as const };
+        }
+        return scene;
+      })
+    };
     if (!transactionRef.current) {
-      historyRef.current.past.push(previous);
+      historyRef.current.past.push({ ...historySnapshotRef.current });
       if (historyRef.current.past.length > 100) historyRef.current.past.shift();
       historyRef.current.future = [];
     }
     storyboardRef.current = next;
+    historySnapshotRef.current = { ...historySnapshotRef.current, storyboard: next };
     setStoryboard(next);
     refreshHistoryCounts();
   }, [refreshHistoryCounts]);
 
   const beginStoryboardTransaction = useCallback(() => {
     if (transactionRef.current) return;
-    historyRef.current.past.push(storyboardRef.current);
+    historyRef.current.past.push({ ...historySnapshotRef.current });
     if (historyRef.current.past.length > 100) historyRef.current.past.shift();
     historyRef.current.future = [];
     transactionRef.current = true;
@@ -196,26 +257,6 @@ export function Studio() {
     refreshHistoryCounts();
   }, [refreshHistoryCounts]);
 
-  const undo = useCallback(() => {
-    const previous = historyRef.current.past.pop();
-    if (!previous) return;
-    historyRef.current.future.push(storyboardRef.current);
-    storyboardRef.current = previous;
-    setStoryboard(previous);
-    refreshHistoryCounts();
-    setNotice("Undo: restored the previous project state.");
-  }, [refreshHistoryCounts]);
-
-  const redo = useCallback(() => {
-    const next = historyRef.current.future.pop();
-    if (!next) return;
-    historyRef.current.past.push(storyboardRef.current);
-    if (historyRef.current.past.length > 100) historyRef.current.past.shift();
-    storyboardRef.current = next;
-    setStoryboard(next);
-    refreshHistoryCounts();
-    setNotice("Redo: restored the next project state.");
-  }, [refreshHistoryCounts]);
   const [projectName, setProjectName] = useState("Untitled animation");
   const [idea, setIdea] = useState("VECTOR and RAZE clash in a digital training arena. RAZE attacks with heavy explosive punches. VECTOR uses rapid dodges, parries and precise counter-combos. The fight escalates into a fast energy clash that cracks the arena floor. End with VECTOR's Overdrive dash punch.");
   const [durationSeconds, setDurationSeconds] = useState(20);
@@ -239,7 +280,7 @@ export function Studio() {
   const [mediaApiKeys, setMediaApiKeys] = useState<MediaApiKeys>(EMPTY_MEDIA_API_KEYS);
   const [mediaApiKeyDrafts, setMediaApiKeyDrafts] = useState<MediaApiKeys>(EMPTY_MEDIA_API_KEYS);
   const [mediaKeyStatus, setMediaKeyStatus] = useState("");
-  const [activePanel, setActivePanel] = useState<"director" | "characters" | "assets" | "rig" | "combat" | "audio" | "settings">("director");
+  const [activePanel, setActivePanel] = useState<"director" | "characters" | "assets" | "rig" | "combat" | "animatic" | "audio" | "settings">("director");
   const groqConfigured = isGroqApiKeyConfigured(groqApiKey);
   const groqRequestHeaders = () => ({
     "Content-Type": "application/json",
@@ -264,14 +305,104 @@ export function Studio() {
   const [showMotionPaths, setShowMotionPaths] = useState(true);
   const [onionSkin, setOnionSkin] = useState(false);
   const [showCombatZones, setShowCombatZones] = useState(false);
+  const [silhouetteMode, setSilhouetteMode] = useState(false);
   const [masterSfxVolume, setMasterSfxVolume] = useState(0.72);
   const [musicTrack, setMusicTrack] = useState<ImportedAudioAsset | null>(null);
   const [dialogueTrack, setDialogueTrack] = useState<ImportedAudioAsset | null>(null);
   const [foleyTracks, setFoleyTracks] = useState<ImportedAudioAsset[]>([]);
+
+  const undo = useCallback(() => {
+    const previous = historyRef.current.past.pop();
+    if (!previous) return;
+    historyRef.current.future.push({ ...historySnapshotRef.current });
+    historySnapshotRef.current = { ...previous };
+    storyboardRef.current = previous.storyboard;
+    setStoryboard(previous.storyboard);
+    setProjectName(previous.projectName);
+    setCharacterProportions(previous.characterProportions);
+    setCharacterLooks(previous.characterLooks);
+    setMusicTrack(previous.musicTrack);
+    setDialogueTrack(previous.dialogueTrack);
+    setFoleyTracks(previous.foleyTracks);
+    setMasterSfxVolume(previous.masterSfxVolume);
+    setCurrentFrame(previous.currentFrame);
+    setDurationSeconds(previous.storyboard.durationSeconds);
+    setPlaying(false);
+    refreshHistoryCounts();
+    setNotice(`Undo: restored the complete editor state (${getStoryboardFrameRate(previous.storyboard)} FPS).`);
+  }, []);
+
+  const redo = useCallback(() => {
+    const next = historyRef.current.future.pop();
+    if (!next) return;
+    historyRef.current.past.push({ ...historySnapshotRef.current });
+    if (historyRef.current.past.length > 100) historyRef.current.past.shift();
+    historySnapshotRef.current = { ...next };
+    storyboardRef.current = next.storyboard;
+    setStoryboard(next.storyboard);
+    setProjectName(next.projectName);
+    setCharacterProportions(next.characterProportions);
+    setCharacterLooks(next.characterLooks);
+    setMusicTrack(next.musicTrack);
+    setDialogueTrack(next.dialogueTrack);
+    setFoleyTracks(next.foleyTracks);
+    setMasterSfxVolume(next.masterSfxVolume);
+    setCurrentFrame(next.currentFrame);
+    setDurationSeconds(next.storyboard.durationSeconds);
+    setPlaying(false);
+    refreshHistoryCounts();
+    setNotice(`Redo: restored the complete editor state (${getStoryboardFrameRate(next.storyboard)} FPS).`);
+  }, []);
   const [visionBusy, setVisionBusy] = useState(false);
   const [visionReview, setVisionReview] = useState<{ score: number; summary: string; issues: Array<{ severity: "critical" | "major" | "minor" | "info"; frame: number; category: string; problem: string; recommendation: string }>; strengths: string[]; motionMetrics?: FrameMotionMetric[] } | null>(null);
   const [characterProportions, setCharacterProportions] = useState<CharacterProportionSet>(() => ({ vector: { ...DEFAULT_CHARACTER_PROPORTIONS.vector }, raze: { ...DEFAULT_CHARACTER_PROPORTIONS.raze } }));
   const [characterLooks, setCharacterLooks] = useState<CharacterLookSet>(() => ({ vector: { ...DEFAULT_CHARACTER_LOOKS.vector }, raze: { ...DEFAULT_CHARACTER_LOOKS.raze } }));
+  const historySnapshotRef = useRef<EditorHistorySnapshot>({
+    storyboard: DEFAULT_STORYBOARD,
+    projectName: "Untitled animation",
+    characterProportions: { vector: { ...DEFAULT_CHARACTER_PROPORTIONS.vector }, raze: { ...DEFAULT_CHARACTER_PROPORTIONS.raze } },
+    characterLooks: { vector: { ...DEFAULT_CHARACTER_LOOKS.vector }, raze: { ...DEFAULT_CHARACTER_LOOKS.raze } },
+    musicTrack: null, dialogueTrack: null, foleyTracks: [], masterSfxVolume: 0.72, currentFrame: 0
+  });
+  historySnapshotRef.current = { storyboard: storyboardRef.current, projectName, characterProportions, characterLooks, musicTrack, dialogueTrack, foleyTracks, masterSfxVolume, currentFrame };
+  const pushEditorHistory = () => {
+    if (transactionRef.current) return;
+    historyRef.current.past.push({ ...historySnapshotRef.current });
+    if (historyRef.current.past.length > 100) historyRef.current.past.shift();
+    historyRef.current.future = [];
+    refreshHistoryCounts();
+  };
+  const setMusicTrackTracked = (next: ImportedAudioAsset | null) => {
+    if (next === historySnapshotRef.current.musicTrack) return;
+    pushEditorHistory();
+    historySnapshotRef.current = { ...historySnapshotRef.current, musicTrack: next };
+    setMusicTrack(next);
+  };
+  const setDialogueTrackTracked = (next: ImportedAudioAsset | null) => {
+    if (next === historySnapshotRef.current.dialogueTrack) return;
+    pushEditorHistory();
+    historySnapshotRef.current = { ...historySnapshotRef.current, dialogueTrack: next };
+    setDialogueTrack(next);
+  };
+  const setFoleyTracksTracked = (next: ImportedAudioAsset[]) => {
+    if (next === historySnapshotRef.current.foleyTracks) return;
+    pushEditorHistory();
+    historySnapshotRef.current = { ...historySnapshotRef.current, foleyTracks: next };
+    setFoleyTracks(next);
+  };
+  const setMasterSfxVolumeTracked = (next: number) => {
+    if (next === historySnapshotRef.current.masterSfxVolume) return;
+    pushEditorHistory();
+    historySnapshotRef.current = { ...historySnapshotRef.current, masterSfxVolume: next };
+    setMasterSfxVolume(next);
+  };
+  const updateProjectNameTracked = (next: string) => {
+    const safe = next.slice(0, 100);
+    if (safe === historySnapshotRef.current.projectName) return;
+    pushEditorHistory();
+    historySnapshotRef.current = { ...historySnapshotRef.current, projectName: safe };
+    setProjectName(safe);
+  };
   const [smearFrames, setSmearFrames] = useState(true);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [regenerateBusy, setRegenerateBusy] = useState(false);
@@ -285,6 +416,7 @@ export function Studio() {
   } | null>(null);
   const [savedAt, setSavedAt] = useState("Not saved");
   const [hydrated, setHydrated] = useState(false);
+  const [audioHydrated, setAudioHydrated] = useState(false);
   const [storageWriteBlocked, setStorageWriteBlocked] = useState(false);
   const restoredProjectRef = useRef(false);
   const playbackFrameRef = useRef(0);
@@ -301,27 +433,30 @@ export function Studio() {
     setSelectedRigKeyframeIds((current) => additive
       ? (current.includes(keyframe.id) ? current : [...current, keyframe.id])
       : [keyframe.id]);
-    setCurrentFrame(keyframe.frame);
+    setCurrentFrame(activeScene ? mapSourceFrameToOutputFrame(keyframe.frame, activeScene.beats) : keyframe.frame);
     setPlaying(false);
     setActivePanel("rig");
   };
 
   const activeScene = storyboard.scenes[activeSceneIndex] ?? storyboard.scenes[0];
-  const totalFrames = activeScene?.durationFrames ?? 120;
-  const activeRigKeyframes = useMemo(() => ensureRigKeyframes(activeScene?.rigKeyframes, activeScene?.beats ?? [], totalFrames), [activeScene, totalFrames]);
+  const sourceFrames = activeScene?.durationFrames ?? 120;
+  const totalFrames = activeScene ? getSceneOutputDurationFrames(activeScene) : sourceFrames;
+  const sourceFrame = activeScene ? mapOutputFrameToSourceFrame(currentFrame, activeScene.beats) : currentFrame;
+  const activeRigKeyframes = useMemo(() => ensureRigKeyframes(activeScene?.rigKeyframes, activeScene?.beats ?? [], sourceFrames), [activeScene, sourceFrames]);
   const selectedRigKeyframe = useMemo(
     () => findSelectedRigKeyframe(activeRigKeyframes, selectedRigKeyframeId, rigActor),
     [activeRigKeyframes, rigActor, selectedRigKeyframeId]
   );
-  const activeFootLocks = useMemo(() => evaluateRigFootLocks(activeRigKeyframes, rigActor, currentFrame), [activeRigKeyframes, rigActor, currentFrame]);
-  const activeCharacterStyle = evaluateCharacterStyle(characterLooks[rigActor], activeScene?.characterStyleKeyframes, rigActor, currentFrame);
-  const hasCharacterStyleKeyAtFrame = Boolean(activeScene?.characterStyleKeyframes?.some((key) => key.actor === rigActor && key.frame === currentFrame));
+  const activeFootLocks = useMemo(() => evaluateRigFootLocks(activeRigKeyframes, rigActor, sourceFrame), [activeRigKeyframes, rigActor, sourceFrame]);
+  const activeCharacterStyle = evaluateCharacterStyle(characterLooks[rigActor], activeScene?.characterStyleKeyframes, rigActor, sourceFrame);
+  const hasCharacterStyleKeyAtFrame = Boolean(activeScene?.characterStyleKeyframes?.some((key) => key.actor === rigActor && key.frame === sourceFrame));
   const selectedBeat = useMemo(() => {
     const beat = activeScene?.beats.find((item) => item.id === selectedBeatId) ?? activeScene?.beats[0] ?? null;
     return beat ? normalizeBeatMetadata(beat) : null;
   }, [activeScene, selectedBeatId]);
 
   useEffect(() => {
+    let audioRestorePending = false;
     try {
       const storageKeys = [STORAGE_KEY, LEGACY_STORAGE_KEY, OLDER_STORAGE_KEY, OLDEST_STORAGE_KEY];
       for (const storageKey of storageKeys) {
@@ -369,18 +504,32 @@ export function Studio() {
         setCharacterLooks(saved.characterLooks);
         const savedAudioTracks = saved.audioTracks;
         if (savedAudioTracks) {
+          audioRestorePending = true;
           void Promise.all([
             savedAudioTracks.music ? restoreAudioAsset(savedAudioTracks.music) : Promise.resolve(null),
             savedAudioTracks.dialogue ? restoreAudioAsset(savedAudioTracks.dialogue) : Promise.resolve(null),
             Promise.all(savedAudioTracks.foley.map(restoreAudioAsset))
           ]).then(([music, dialogue, foley]) => {
+            const restoredFoley = foley.filter((track): track is ImportedAudioAsset => Boolean(track));
+            const missingAudio = savedAudioTracks.foley.length !== restoredFoley.length || (savedAudioTracks.music !== undefined && !music) || (savedAudioTracks.dialogue !== undefined && !dialogue);
+            const persistenceFailed = [music, dialogue, ...restoredFoley].some((track) => track && !track.storagePersisted);
             setMusicTrack(music);
             setDialogueTrack(dialogue);
-            setFoleyTracks(foley.filter((track): track is ImportedAudioAsset => Boolean(track)));
-            if (savedAudioTracks.foley.length !== foley.filter(Boolean).length || (savedAudioTracks.music && !music) || (savedAudioTracks.dialogue && !dialogue)) {
-              setNotice("Một số audio asset không còn trong IndexedDB. Hãy import lại file âm thanh hoặc mở bản .stickforge có nhúng audio.");
+            setFoleyTracks(restoredFoley);
+            if (missingAudio || persistenceFailed) {
+              // Preserve the saved metadata until the user imports a portable backup;
+              // otherwise the first autosave would erase IDs for temporarily missing blobs.
+              setStorageWriteBlocked(true);
+              setNotice(missingAudio
+                ? "Một số audio asset chưa khôi phục được từ IndexedDB. Autosave tạm dừng để bảo toàn metadata; hãy import lại audio hoặc mở bản .stickforge có nhúng audio."
+                : "Audio đã được khôi phục vào phiên hiện tại nhưng IndexedDB không lưu được. Autosave tạm dừng để không tạo liên kết audio bị hỏng; hãy export bản .stickforge portable.");
             }
-          }).catch(() => setNotice("Không thể khôi phục audio từ IndexedDB. Bản project hình ảnh vẫn được giữ nguyên."));
+          }).catch(() => {
+            setStorageWriteBlocked(true);
+            setNotice("Không thể khôi phục audio từ IndexedDB. Autosave tạm dừng để bảo toàn metadata của project; hãy mở bản .stickforge có nhúng audio hoặc import lại audio.");
+          }).finally(() => setAudioHydrated(true));
+        } else {
+          setAudioHydrated(true);
         }
         if (storageKey !== STORAGE_KEY) setNotice("Đã khôi phục project cũ và sẽ lưu theo định dạng mới.");
         break;
@@ -388,8 +537,10 @@ export function Studio() {
     } catch {
       setNotice("Không thể đọc project đã lưu. Demo project vẫn được giữ nguyên.");
     } finally {
-      // Do not let the first autosave overwrite a project before hydration finishes.
+      // Do not let the first autosave overwrite a project before both project and
+      // IndexedDB audio metadata hydration have finished.
       setHydrated(true);
+      if (!audioRestorePending) setAudioHydrated(true);
     }
 
     fetch("/api/health", { cache: "no-store" })
@@ -488,7 +639,7 @@ export function Studio() {
   };
 
   useEffect(() => {
-    if (!hydrated || storageWriteBlocked) return;
+    if (!hydrated || !audioHydrated || storageWriteBlocked) return;
     try {
       const serialized = JSON.stringify({ storyboard, projectName, idea, durationSeconds, intensity, model, speed, characterProportions, characterLooks, audioTracks: audioTracksMetadata(musicTrack, dialogueTrack, foleyTracks) });
       // Keep the autosaved file within the same parser limit used during hydration.
@@ -504,7 +655,7 @@ export function Studio() {
       setSavedAt("Storage unavailable");
       setNotice("Không thể autosave vào localStorage. Bản lưu trước đó chưa bị thay thế.");
     }
-  }, [hydrated, storageWriteBlocked, storyboard, projectName, idea, durationSeconds, intensity, model, speed, characterProportions, characterLooks, musicTrack, dialogueTrack, foleyTracks]);
+  }, [hydrated, audioHydrated, storageWriteBlocked, storyboard, projectName, idea, durationSeconds, intensity, model, speed, characterProportions, characterLooks, musicTrack, dialogueTrack, foleyTracks]);
 
   useEffect(() => {
     playbackFrameRef.current = currentFrame;
@@ -526,8 +677,9 @@ export function Studio() {
     if (!scene.beats.some((beat) => beat.id === selectedBeatId)) {
       setSelectedBeatId(scene.beats[0]?.id ?? null);
     }
-    if (currentFrame >= scene.durationFrames) {
-      setCurrentFrame(Math.max(0, scene.durationFrames - 1));
+    const sceneOutputFrames = getSceneOutputDurationFrames(scene);
+    if (currentFrame >= sceneOutputFrames) {
+      setCurrentFrame(Math.max(0, sceneOutputFrames - 1));
       setPlaying(false);
     }
   }, [storyboard.scenes, activeSceneIndex, selectedBeatId, currentFrame]);
@@ -549,7 +701,7 @@ export function Studio() {
       if (previousTimestamp === 0) previousTimestamp = timestamp;
       const elapsed = Math.min(250, Math.max(0, timestamp - previousTimestamp));
       previousTimestamp = timestamp;
-      fractionalFrames += (elapsed * 24 * playbackRate) / 1000;
+      fractionalFrames += (elapsed * frameRate * playbackRate) / 1000;
       const advance = Math.floor(fractionalFrames);
       if (advance > 0) {
         fractionalFrames -= advance;
@@ -568,7 +720,7 @@ export function Studio() {
 
     animationFrameId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(animationFrameId);
-  }, [playing, totalFrames, activeScene, speed, exporting]);
+  }, [playing, totalFrames, activeScene, speed, exporting, frameRate]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -590,6 +742,21 @@ export function Studio() {
     selectOnlyRigKeyframe(null);
     setPlaying(false);
   }, [storyboard.scenes]);
+
+  const updateActiveSceneMetadata = useCallback((patch: Partial<AnimationScene>) => {
+    setStoryboardTracked((current) => ({
+      ...current,
+      scenes: current.scenes.map((scene, index) => {
+        if (index !== activeSceneIndex) return scene;
+        const next = { ...scene, ...patch };
+        const shotBriefChanged = (["shotType", "transition", "shotNotes"] as const).some((key) => Object.prototype.hasOwnProperty.call(patch, key) && patch[key] !== scene[key]);
+        const checks = patch.animaticChecks ?? scene.animaticChecks;
+        const gateFailed = Boolean(checks && Object.values(checks).some((checked) => !checked));
+        if (scene.animaticStatus === "approved" && (shotBriefChanged || gateFailed)) next.animaticStatus = "review";
+        return next;
+      })
+    }));
+  }, [activeSceneIndex, setStoryboardTracked]);
 
   const updateBeat = useCallback((beatId: string, patch: Partial<AnimationBeat>) => {
     const scene = storyboardRef.current.scenes[activeSceneIndex];
@@ -641,18 +808,19 @@ export function Studio() {
 
   const updateCameraAtPlayhead = (patch: Partial<CameraKeyframe>) => {
     if (!activeScene) return;
+    const editFrame = sourceFrame;
     const currentKeys = activeScene.cameraKeyframes ?? [];
-    if (!currentKeys.some((key) => key.frame === currentFrame) && currentKeys.length >= 8) {
+    if (!currentKeys.some((key) => key.frame === editFrame) && currentKeys.length >= 8) {
       setNotice("Camera timeline supports up to 8 keyframes. Update an existing frame or remove a key before adding another.");
       return;
     }
-    const base = evaluateCamera(currentKeys, currentFrame);
-    const nextKey: CameraKeyframe = { frame: currentFrame, ...base, ...patch };
+    const base = evaluateCamera(currentKeys, editFrame);
+    const nextKey: CameraKeyframe = { frame: editFrame, ...base, ...patch };
     setStoryboardTracked((current) => ({
       ...current,
       scenes: current.scenes.map((scene, index) => index !== activeSceneIndex ? scene : {
         ...scene,
-        cameraKeyframes: [...(scene.cameraKeyframes ?? []).filter((key) => key.frame !== currentFrame), nextKey].sort((a, b) => a.frame - b.frame)
+        cameraKeyframes: [...(scene.cameraKeyframes ?? []).filter((key) => key.frame !== editFrame), nextKey].sort((a, b) => a.frame - b.frame)
       })
     }));
   };
@@ -681,7 +849,7 @@ export function Studio() {
       const response = await fetch("/api/generate", {
         method: "POST",
         headers: groqRequestHeaders(),
-        body: JSON.stringify({ idea, durationSeconds: generationDurationSeconds, intensity, model, directorSkills })
+        body: JSON.stringify({ idea, durationSeconds: generationDurationSeconds, frameRate: frameRate === 24 ? 30 : frameRate, intensity, model, directorSkills })
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "Không thể tạo storyboard.");
@@ -710,19 +878,44 @@ export function Studio() {
 
   const updateCharacterProportion = (actor: CharacterId, key: keyof CharacterProportionSet[CharacterId], value: number) => {
     if (!Number.isFinite(value)) return;
-    setCharacterProportions((current) => ({
-      ...current,
-      [actor]: normalizeCharacterProportions({ ...current[actor], [key]: value }, actor)
-    }));
+    const current = historySnapshotRef.current.characterProportions;
+    const next = { ...current, [actor]: normalizeCharacterProportions({ ...current[actor], [key]: value }, actor) };
+    if (JSON.stringify(next) === JSON.stringify(current)) return;
+    pushEditorHistory();
+    historySnapshotRef.current = { ...historySnapshotRef.current, characterProportions: next };
+    setCharacterProportions(next);
   };
 
   const resetCharacterProportions = (actor: CharacterId) => {
-    setCharacterProportions((current) => ({ ...current, [actor]: { ...DEFAULT_CHARACTER_PROPORTIONS[actor] } }));
+    const current = historySnapshotRef.current.characterProportions;
+    const next = { ...current, [actor]: { ...DEFAULT_CHARACTER_PROPORTIONS[actor] } };
+    pushEditorHistory();
+    historySnapshotRef.current = { ...historySnapshotRef.current, characterProportions: next };
+    setCharacterProportions(next);
     setNotice(`${actor.toUpperCase()} proportions restored to its design defaults.`);
   };
 
   const updateCharacterLook = (actor: CharacterId, patch: Partial<CharacterLookSet[CharacterId]>) => {
-    setCharacterLooks((current) => ({ ...current, [actor]: normalizeCharacterLook({ ...current[actor], ...patch }, actor) }));
+    const current = historySnapshotRef.current.characterLooks;
+    const next = { ...current, [actor]: normalizeCharacterLook({ ...current[actor], ...patch }, actor) };
+    if (JSON.stringify(next) === JSON.stringify(current)) return;
+    pushEditorHistory();
+    historySnapshotRef.current = { ...historySnapshotRef.current, characterLooks: next };
+    setCharacterLooks(next);
+  };
+
+  const changeProjectFrameRate = (nextRate: FrameRate) => {
+    const currentRate = getStoryboardFrameRate(storyboardRef.current);
+    if (currentRate === nextRate) return;
+    const converted = convertStoryboardFrameRate(storyboardRef.current, nextRate);
+    setStoryboardTracked(converted);
+    setMusicTrack((track) => track ? scaleAudioFrame(track, currentRate, nextRate) : track);
+    setDialogueTrack((track) => track ? scaleAudioFrame(track, currentRate, nextRate) : track);
+    setFoleyTracks((tracks) => tracks.map((track) => scaleAudioFrame(track, currentRate, nextRate)));
+    setCurrentFrame((frame) => scaleFrameIndex(frame, currentRate, nextRate));
+    setDurationSeconds(converted.durationSeconds);
+    setPlaying(false);
+    setNotice(`Project frame rate changed from ${currentRate} to ${nextRate} FPS. Scene duration, keyframes, hit-stop and audio offsets were converted to preserve real-time timing.`);
   };
 
   const updateFrameDrawing = (actor: CharacterId, strokes: VectorStroke[]) => {
@@ -730,13 +923,13 @@ export function Studio() {
     setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => {
       if (index !== activeSceneIndex) return scene;
       const cels = [...(scene.drawingCels ?? [])];
-      const celIndex = cels.findIndex((cel) => cel.frame === currentFrame && cel.actor === actor);
+      const celIndex = cels.findIndex((cel) => cel.frame === sourceFrame && cel.actor === actor);
       const existing = celIndex >= 0 ? cels[celIndex] : null;
       // Preserve an explicit empty vector exposure so clearing this frame also
       // blanks a drawing held from an earlier keyed cel.
       const cel = {
         id: existing?.id ?? createEditorId("cel"),
-        frame: currentFrame,
+        frame: sourceFrame,
         actor,
         strokes,
         ...(existing?.rasterDataUrl ? { rasterDataUrl: existing.rasterDataUrl } : {}),
@@ -755,12 +948,12 @@ export function Studio() {
     setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => {
       if (index !== activeSceneIndex) return scene;
       const cels = [...(scene.drawingCels ?? [])];
-      const celIndex = cels.findIndex((cel) => cel.frame === currentFrame && cel.actor === actor);
+      const celIndex = cels.findIndex((cel) => cel.frame === sourceFrame && cel.actor === actor);
       const existing = celIndex >= 0 ? cels[celIndex] : null;
-      const strokes = existing?.strokes ?? resolveDrawingStrokesAtFrame(cels, actor, currentFrame);
+      const strokes = existing?.strokes ?? resolveDrawingStrokesAtFrame(cels, actor, sourceFrame);
       const cel = {
         id: existing?.id ?? createEditorId("cel"),
-        frame: currentFrame,
+        frame: sourceFrame,
         actor,
         strokes,
         rasterLayers
@@ -775,17 +968,17 @@ export function Studio() {
     setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => {
       if (index !== activeSceneIndex) return scene;
       const cels = [...(scene.drawingCels ?? [])];
-      const celIndex = cels.findIndex((cel) => cel.frame === currentFrame && cel.actor === actor);
+      const celIndex = cels.findIndex((cel) => cel.frame === sourceFrame && cel.actor === actor);
       const existing = celIndex >= 0 ? cels[celIndex] : null;
-      const strokes = existing?.strokes ?? resolveDrawingStrokesAtFrame(cels, actor, currentFrame);
+      const strokes = existing?.strokes ?? resolveDrawingStrokesAtFrame(cels, actor, sourceFrame);
       const previousRaster = cels
-        .filter((cel) => cel.actor === actor && cel.frame <= currentFrame && (Boolean(cel.rasterDataUrl) || cel.rasterCleared === true))
+        .filter((cel) => cel.actor === actor && cel.frame <= sourceFrame && (Boolean(cel.rasterDataUrl) || cel.rasterCleared === true))
         .sort((a, b) => b.frame - a.frame)[0];
       const shouldClearRaster = !rasterDataUrl && Boolean(previousRaster?.rasterDataUrl || previousRaster?.rasterCleared);
       // An explicit blank raster exposure stops an earlier PNG cel holding.
       const cel = {
         id: existing?.id ?? createEditorId("cel"),
-        frame: currentFrame,
+        frame: sourceFrame,
         actor,
         strokes,
         ...(rasterDataUrl ? { rasterDataUrl } : {}),
@@ -799,43 +992,43 @@ export function Studio() {
 
   const updateCharacterStyleKeyframe = (actor: CharacterId, patch: Partial<Pick<CharacterStyleKeyframe, "faceStyle" | "handStyle">>) => {
     if (!activeScene) return;
-    const resolved = evaluateCharacterStyle(characterLooks[actor], activeScene.characterStyleKeyframes, actor, currentFrame);
+    const resolved = evaluateCharacterStyle(characterLooks[actor], activeScene.characterStyleKeyframes, actor, sourceFrame);
     const base = { ...resolved, ...patch };
     setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => {
       if (index !== activeSceneIndex) return scene;
       const keys = [...(scene.characterStyleKeyframes ?? [])];
-      const existingIndex = keys.findIndex((key) => key.actor === actor && key.frame === currentFrame);
+      const existingIndex = keys.findIndex((key) => key.actor === actor && key.frame === sourceFrame);
       const next: CharacterStyleKeyframe = {
         id: existingIndex >= 0 ? keys[existingIndex].id : createEditorId("acting"),
-        frame: currentFrame, actor, faceStyle: base.faceStyle, handStyle: base.handStyle
+        frame: sourceFrame, actor, faceStyle: base.faceStyle, handStyle: base.handStyle
       };
       if (existingIndex >= 0) keys[existingIndex] = next; else keys.push(next);
       return { ...scene, characterStyleKeyframes: keys.sort((a, b) => a.frame - b.frame || a.actor.localeCompare(b.actor)) };
     }) }));
-    setNotice(`Updated ${actor.toUpperCase()} acting style at frame ${currentFrame}.`);
+    setNotice(`Updated ${actor.toUpperCase()} acting style at source frame ${sourceFrame}.`);
   };
 
   const clearCharacterStyleKeyframe = (actor: CharacterId) => {
     if (!activeScene) return;
     setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => index !== activeSceneIndex ? scene : {
-      ...scene, characterStyleKeyframes: (scene.characterStyleKeyframes ?? []).filter((key) => !(key.actor === actor && key.frame === currentFrame))
+      ...scene, characterStyleKeyframes: (scene.characterStyleKeyframes ?? []).filter((key) => !(key.actor === actor && key.frame === sourceFrame))
     }) }));
-    setNotice(`Removed ${actor.toUpperCase()} acting key at frame ${currentFrame}.`);
+    setNotice(`Removed ${actor.toUpperCase()} acting key at source frame ${sourceFrame}.`);
   };
 
   const applyPosePreset = (preset: PosePresetId) => {
     const keyframe = ensureEditableKeyframe(rigActor);
-    const base = evaluateRigPose(activeRigKeyframes, rigActor, currentFrame, characterProportions[rigActor]);
+    const base = evaluateRigPose(activeRigKeyframes, rigActor, sourceFrame, characterProportions[rigActor]);
     const pose = createPosePreset(rigActor, preset, base);
     updateRigKeyframe(keyframe.id, { pose });
-    setNotice(`Applied ${preset} pose to ${rigActor.toUpperCase()} at frame ${currentFrame}.`);
+    setNotice(`Applied ${preset} pose to ${rigActor.toUpperCase()} at source frame ${sourceFrame}.`);
   };
 
   const applyWalkCycle = (mode: "walk" | "run") => {
     if (!activeScene) return;
-    const base = evaluateRigPose(activeRigKeyframes, rigActor, currentFrame, characterProportions[rigActor]);
-    const cycle = createWalkCycleKeyframes(rigActor, currentFrame, base, () => createEditorId("walk"), mode);
-    if (cycle.some((key) => key.frame > totalFrames)) {
+    const base = evaluateRigPose(activeRigKeyframes, rigActor, sourceFrame, characterProportions[rigActor]);
+    const cycle = createWalkCycleKeyframes(rigActor, sourceFrame, base, () => createEditorId("walk"), mode);
+    if (cycle.some((key) => key.frame > sourceFrames)) {
       setError("Không đủ thời lượng scene để chèn walk/run cycle 1 nhịp. Hãy đặt playhead sớm hơn hoặc tăng thời lượng scene.");
       return;
     }
@@ -860,7 +1053,7 @@ export function Studio() {
 
   const addCombo = (comboId: string) => {
     if (!activeScene) return;
-    const result = insertCombo(comboId, rigActor, activeScene.beats, currentFrame, activeScene.durationFrames, () => createEditorId("combo"));
+    const result = insertCombo(comboId, rigActor, activeScene.beats, sourceFrame, activeScene.durationFrames, () => createEditorId("combo"));
     if (!result.ok) {
       const message = result.error === "beat-limit" ? "Scene đã đạt giới hạn 32 beat." : result.error === "no-space" ? "Không còn khoảng trống cho combo này. Hãy chọn frame sớm hơn hoặc tăng thời lượng scene." : "Không tìm thấy combo preset.";
       setError(message);
@@ -873,7 +1066,7 @@ export function Studio() {
     const merged = [...kept, ...generated].sort((a, b) => a.frame - b.frame || a.actor.localeCompare(b.actor));
     setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => index === activeSceneIndex ? { ...scene, beats: [...scene.beats, ...result.beats].sort((a, b) => a.startFrame - b.startFrame), rigKeyframes: merged } : scene) }));
     setSelectedBeatId(result.beats[0].id);
-    setCurrentFrame(result.beats[0].startFrame);
+    setCurrentFrame(mapSourceFrameToOutputFrame(result.beats[0].startFrame, [...activeScene.beats, ...result.beats]));
     setNotice(`Inserted ${COMBO_LIBRARY.find((combo) => combo.id === comboId)?.name ?? "combo"} for ${rigActor.toUpperCase()}. Keys inside the combo window were regenerated.`);
     setError("");
   };
@@ -954,50 +1147,55 @@ export function Studio() {
     try {
       const data = await file.arrayBuffer();
       if (!data.byteLength) throw new Error("The selected audio file is empty.");
-      const asset: ImportedAudioAsset = { id: createEditorId("audio"), name: file.name.slice(0, 120), data, volume: kind === "music" ? 0.42 : kind === "dialogue" ? 0.85 : 0.9, startFrame: kind === "foley" ? currentFrame : 0, ...(kind === "foley" && activeScene ? { sceneId: activeScene.id } : {}) };
+      const asset: ImportedAudioAsset = { id: createEditorId("audio"), name: file.name.slice(0, 120), data, storagePersisted: false, volume: kind === "music" ? 0.42 : kind === "dialogue" ? 0.85 : 0.9, startFrame: kind === "foley" ? sourceFrame : 0, ...(kind === "foley" && activeScene ? { sceneId: activeScene.id } : {}) };
       let persisted = false;
       try { await saveAudioAsset(asset.id, data); persisted = true; } catch { /* The current session remains usable; portable export embeds the asset. */ }
+      asset.storagePersisted = persisted;
+      if (!persisted) setStorageWriteBlocked(true);
       if (kind === "music") {
-        if (persisted && musicTrack) void deleteAudioAsset(musicTrack.id).catch(() => undefined);
-        setMusicTrack(asset);
+        setMusicTrackTracked(asset);
       } else if (kind === "dialogue") {
-        if (persisted && dialogueTrack) void deleteAudioAsset(dialogueTrack.id).catch(() => undefined);
-        setDialogueTrack(asset);
-      } else setFoleyTracks((current) => [...current, asset]);
+        setDialogueTrackTracked(asset);
+      } else setFoleyTracksTracked([...historySnapshotRef.current.foleyTracks, asset]);
       if (!persisted) setNotice("Audio đã được import cho phiên này, nhưng IndexedDB không khả dụng; hãy xuất file .stickforge để giữ audio.");
       else if (!storageWriteBlocked) setNotice(`${kind === "music" ? "Music" : kind === "dialogue" ? "Dialogue" : "Foley"} track imported and stored with this project.`);
       setError("");
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Unable to read audio file."); }
   };
   const clearAudioTrack = (kind: "music" | "dialogue") => {
-    const existing = kind === "music" ? musicTrack : dialogueTrack;
-    if (existing) void deleteAudioAsset(existing.id).catch(() => undefined);
-    if (kind === "music") setMusicTrack(null); else setDialogueTrack(null);
+    if (kind === "music") setMusicTrackTracked(null); else setDialogueTrackTracked(null);
   };
   const removeFoleyTrack = (id: string) => {
-    void deleteAudioAsset(id).catch(() => undefined);
-    setFoleyTracks((current) => current.filter((track) => track.id !== id));
+    setFoleyTracksTracked(historySnapshotRef.current.foleyTracks.filter((track) => track.id !== id));
   };
   const updateFoleyTrackVolume = (id: string, value: number) => {
     const volume = Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
-    setFoleyTracks((current) => current.map((track) => track.id === id ? { ...track, volume } : track));
+    setFoleyTracksTracked(historySnapshotRef.current.foleyTracks.map((track) => track.id === id ? { ...track, volume } : track));
   };
   const updateAudioTrackVolume = (kind: "music" | "dialogue", value: number) => {
     const volume = Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
-    if (kind === "music") setMusicTrack((current) => current ? { ...current, volume } : current);
-    else if (kind === "dialogue") setDialogueTrack((current) => current ? { ...current, volume } : current);
+    if (kind === "music") {
+      const current = historySnapshotRef.current.musicTrack;
+      if (current) setMusicTrackTracked({ ...current, volume });
+    } else {
+      const current = historySnapshotRef.current.dialogueTrack;
+      if (current) setDialogueTrackTracked({ ...current, volume });
+    }
   };
-  const updateFoleyStartFrame = (id: string, startFrame: number) => setFoleyTracks((current) => current.map((track) => {
+  const updateFoleyStartFrame = (id: string, outputFrame: number) => setFoleyTracksTracked(historySnapshotRef.current.foleyTracks.map((track) => {
     if (track.id !== id) return track;
+    const sourceFrameForTrack = activeScene && track.sceneId === activeScene.id
+      ? mapOutputFrameToSourceFrame(outputFrame, activeScene.beats)
+      : outputFrame;
     const safeFrame = track.sceneId
-      ? clampSceneLocalAudioFrame(storyboard.scenes, track.sceneId, startFrame)
+      ? clampSceneLocalAudioFrame(storyboard.scenes, track.sceneId, sourceFrameForTrack)
       : null;
     return { ...track, startFrame: safeFrame ?? 0 };
   }));
   const assignFoleyTrackToActiveScene = (id: string) => {
     if (!activeScene) return;
-    const startFrame = clampSceneLocalAudioFrame(storyboardRef.current.scenes, activeScene.id, currentFrame) ?? 0;
-    setFoleyTracks((current) => current.map((track) => track.id === id
+    const startFrame = clampSceneLocalAudioFrame(storyboardRef.current.scenes, activeScene.id, sourceFrame) ?? 0;
+    setFoleyTracksTracked(historySnapshotRef.current.foleyTracks.map((track) => track.id === id
       ? { ...track, sceneId: activeScene.id, startFrame }
       : track));
     setNotice("Đã gán lại Foley clip vào scene hiện tại. Clip sẽ đi theo scene khi đổi thứ tự.");
@@ -1016,10 +1214,12 @@ export function Studio() {
       const audioBuffer = new ArrayBuffer(bytes.byteLength);
       new Uint8Array(audioBuffer).set(bytes);
       if (!activeScene) throw new Error("Select a scene before adding generated Foley.");
-      const generatedAsset: ImportedAudioAsset = { id: createEditorId("foley"), name: name.slice(0, 120), data: audioBuffer, volume: 0.9, startFrame: selectedBeat ? selectedBeat.startFrame + Math.round((selectedBeat.endFrame - selectedBeat.startFrame) * selectedBeat.contactRatio) : currentFrame, sceneId: activeScene.id };
+      const generatedAsset: ImportedAudioAsset = { id: createEditorId("foley"), name: name.slice(0, 120), data: audioBuffer, storagePersisted: false, volume: 0.9, startFrame: selectedBeat ? selectedBeat.startFrame + Math.round((selectedBeat.endFrame - selectedBeat.startFrame) * selectedBeat.contactRatio) : sourceFrame, sceneId: activeScene.id };
       let persisted = false;
       try { await saveAudioAsset(generatedAsset.id, audioBuffer); persisted = true; } catch { /* Keep the generated audio available in the current session. */ }
-      setFoleyTracks((current) => [...current, generatedAsset]);
+      generatedAsset.storagePersisted = persisted;
+      if (!persisted) setStorageWriteBlocked(true);
+      setFoleyTracksTracked([...historySnapshotRef.current.foleyTracks, generatedAsset]);
       setActivePanel("audio");
       setNotice(persisted
         ? "AI Foley added to the timeline at the selected beat's impact frame."
@@ -1048,7 +1248,7 @@ export function Studio() {
       const motionContext = motionCanvas.getContext("2d", { willReadFrequently: true });
       if (!motionContext) throw new Error("Unable to prepare motion diagnostics.");
       await preloadDrawingRasterCels(activeScene.drawingCels);
-      const sampleFrames = selectVisionSampleFrames(activeScene.durationFrames, activeScene.beats, 8);
+      const sampleFrames = selectVisionSampleFrames(getSceneOutputDurationFrames(activeScene), activeScene.beats, 8);
       const frames = sampleFrames.map((frame) => {
         renderAnimationFrameToCanvas(source, frame, activeScene.durationFrames, activeSceneIndex, activeScene.beats, activeRigKeyframes, characterProportions, activeScene.cameraKeyframes, activeScene.environment, activeScene.environmentProps, activeScene.drawingCels, characterLooks, activeScene.characterStyleKeyframes, activeScene.environmentJoints);
         previewContext.clearRect(0, 0, preview.width, preview.height);
@@ -1071,7 +1271,7 @@ export function Studio() {
           "Content-Type": "application/json",
           "x-openrouter-api-key": openRouterKey
         },
-        body: JSON.stringify({ title: activeScene.title, frames, motionMetrics })
+        body: JSON.stringify({ title: activeScene.title, frameRate, frames, motionMetrics })
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "Rendered-frame visual QA failed.");
@@ -1110,7 +1310,7 @@ export function Studio() {
       const merged = [...kept, ...generated].sort((a, b) => a.frame - b.frame || a.actor.localeCompare(b.actor));
       setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => index === activeSceneIndex ? { ...scene, beats: updatedBeats, rigKeyframes: merged } : scene) }));
       setSelectedBeatId(replacement.id);
-      setCurrentFrame(replacement.startFrame);
+      setCurrentFrame(mapSourceFrameToOutputFrame(replacement.startFrame, activeScene?.beats ?? []));
       setNotice(`Regenerated shot ${replacement.id}; original frame window and surrounding shots were preserved.`);
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Shot regeneration failed."); }
     finally { setShotRegenerateBusy(false); }
@@ -1121,7 +1321,7 @@ export function Studio() {
     let bus: CombatAudioBus | null = null;
     try {
       bus = await createCombatAudioBus(masterSfxVolume, true);
-      scheduleCombatAudio(bus, [{ frame: 0, cue, intensity: impact, beatId: "preview" }], 24, 0.03);
+      scheduleCombatAudio(bus, [{ frame: 0, cue, intensity: impact, beatId: "preview" }], frameRate, 0.03);
       window.setTimeout(() => {
         if (bus && bus.context.state !== "closed") void bus.context.close();
       }, 1200);
@@ -1132,8 +1332,8 @@ export function Studio() {
   };
 
   const exportGif = async () => {
-    const exportFrames = storyboard.scenes.reduce((sum, scene) => sum + scene.durationFrames, 0);
-    if (exportFrames > 10 * 24) { setError("GIF preview is limited to 10 seconds. Use WebM/MP4 for the full film."); return; }
+    const exportFrames = storyboard.scenes.reduce((sum, scene) => sum + getSceneOutputDurationFrames(scene), 0);
+    if (exportFrames > 10 * frameRate) { setError("GIF preview is limited to 10 seconds. Use WebM/MP4 for the full film."); return; }
     if (!exportFrames) return;
     setExporting(true); setExportProgress(0); setError("");
     try {
@@ -1153,22 +1353,22 @@ export function Studio() {
       let sceneOffset = 0;
       for (const item of scenes) {
         item.startFrame = sceneOffset;
-        sceneOffset += item.scene.durationFrames;
+        sceneOffset += getSceneOutputDurationFrames(item.scene);
       }
-      const schedule = buildGifFrameSchedule(exportFrames, 24, 2);
+      const schedule = buildGifFrameSchedule(exportFrames, frameRate, Math.max(2, Math.round(frameRate / 12)));
       let sceneIndex = 0;
       for (const sample of schedule) {
         if (document.hidden) throw new Error("Keep the STICKFORGE tab visible while exporting GIF.");
-        while (sceneIndex < scenes.length - 1 && sample.frame >= scenes[sceneIndex].startFrame + scenes[sceneIndex].scene.durationFrames) {
+        while (sceneIndex < scenes.length - 1 && sample.frame >= scenes[sceneIndex].startFrame + getSceneOutputDurationFrames(scenes[sceneIndex].scene)) {
           sceneIndex += 1;
         }
         const current = scenes[sceneIndex];
         const localFrame = sample.frame - current.startFrame;
-        renderAnimationFrameToCanvas(canvas, localFrame, current.scene.durationFrames, current.index, current.scene.beats, current.keys, characterProportions, current.scene.cameraKeyframes, current.scene.environment, current.scene.environmentProps, current.scene.drawingCels, characterLooks, current.scene.characterStyleKeyframes, current.scene.environmentJoints);
+        renderAnimationFrameToCanvas(canvas, localFrame, getSceneOutputDurationFrames(current.scene), current.index, current.scene.beats, current.keys, characterProportions, current.scene.cameraKeyframes, current.scene.environment, current.scene.environmentProps, current.scene.drawingCels, characterLooks, current.scene.characterStyleKeyframes, current.scene.environmentJoints);
         const image = context.getImageData(0, 0, canvas.width, canvas.height);
         frames.push({ pixels: quantizeRgb332(image.data), delayCentiseconds: sample.delayCentiseconds });
         const completedFrames = sample.frame + sample.sourceFrameCount;
-        if (completedFrames % 24 === 0 || completedFrames >= exportFrames) setExportProgress(Math.round(Math.min(exportFrames, completedFrames) / exportFrames * 85));
+        if (completedFrames % frameRate === 0 || completedFrames >= exportFrames) setExportProgress(Math.round(Math.min(exportFrames, completedFrames) / exportFrames * 85));
         await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
       }
       setExportProgress(92);
@@ -1199,12 +1399,17 @@ export function Studio() {
     const newScene: AnimationScene = {
       id: createEditorId("scene"),
       title: `New scene ${newIndex + 1}`,
-      durationFrames: 120,
+      durationFrames: frameRate * 5,
       summary: "A new scene. Edit the beats to define its action.",
+      shotType: "wide",
+      transition: "cut",
+      animaticStatus: "draft",
+      animaticChecks: { composition: false, screenDirection: false, timing: false, tempSound: false },
+      shotNotes: "",
       beats: [{
         id: createEditorId("beat"),
         startFrame: 0,
-        endFrame: 48,
+        endFrame: frameRate * 2,
         actor: "vector",
         action: "Quick dash punch",
         move: "linear burst",
@@ -1215,8 +1420,8 @@ export function Studio() {
       rigKeyframes: []
     };
     newScene.rigKeyframes = compileBeatsToKeyframes(newScene.beats, newScene.durationFrames);
-    setStoryboardTracked((current) => ({ ...current, durationSeconds: current.durationSeconds + newScene.durationFrames / 24, scenes: [...current.scenes, newScene] }));
-    setDurationSeconds((current) => current + newScene.durationFrames / 24);
+    setStoryboardTracked((current) => ({ ...current, durationSeconds: current.durationSeconds + newScene.durationFrames / frameRate, scenes: [...current.scenes, newScene] }));
+    setDurationSeconds((current) => current + newScene.durationFrames / frameRate);
     setActiveSceneIndex(newIndex);
     setSelectedBeatId(newScene.beats[0].id);
     selectOnlyRigKeyframe(newScene.rigKeyframes?.[0]?.id ?? null);
@@ -1231,7 +1436,7 @@ export function Studio() {
       return;
     }
     setError("");
-    const slot = findAvailableBeatSlot(activeScene.beats, activeScene.durationFrames, currentFrame, 18, 8);
+    const slot = findAvailableBeatSlot(activeScene.beats, activeScene.durationFrames, sourceFrame, 18, 8);
     if (!slot) {
       setError("Không còn khoảng trống đủ dài để thêm beat. Hãy rút ngắn hoặc sắp xếp lại beat hiện có.");
       return;
@@ -1275,15 +1480,15 @@ export function Studio() {
 
   const addRigKeyframe = () => {
     if (!activeScene) return;
-    const existing = activeRigKeyframes.find((keyframe) => keyframe.actor === rigActor && keyframe.frame === currentFrame);
+    const existing = activeRigKeyframes.find((keyframe) => keyframe.actor === rigActor && keyframe.frame === sourceFrame);
     if (existing) {
       selectOnlyRigKeyframe(existing.id);
-      setNotice(`Đã có keyframe ${rigActor.toUpperCase()} tại frame ${currentFrame}; keyframe hiện có đã được chọn.`);
+      setNotice(`Đã có keyframe ${rigActor.toUpperCase()} tại source frame ${sourceFrame}; keyframe hiện có đã được chọn.`);
       setPlaying(false);
       return;
     }
-    const pose = evaluateRigPose(activeRigKeyframes, rigActor, currentFrame, characterProportions[rigActor]);
-    const keyframe = makeRigKeyframe(rigActor, currentFrame, pose, `${rigActor.toUpperCase()} frame ${currentFrame}`);
+    const pose = evaluateRigPose(activeRigKeyframes, rigActor, sourceFrame, characterProportions[rigActor]);
+    const keyframe = makeRigKeyframe(rigActor, sourceFrame, pose, `${rigActor.toUpperCase()} frame ${sourceFrame}`);
     const next = [...activeRigKeyframes, keyframe].sort((a, b) => a.frame - b.frame);
     setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => index === activeSceneIndex ? { ...scene, rigKeyframes: next } : scene) }));
     selectOnlyRigKeyframe(keyframe.id);
@@ -1304,15 +1509,106 @@ export function Studio() {
     updateRigKeyframe(selectedRigKeyframe.id, { pose: updatePoseValue(selectedRigKeyframe.pose, key, value) });
   };
 
+  const updateSelectedEasingCurve = (curve: NonNullable<RigKeyframe["easingCurve"]>) => {
+    if (!selectedRigKeyframe) return;
+    const bounded = {
+      x1: Math.max(0, Math.min(1, Number.isFinite(curve.x1) ? curve.x1 : 0.25)),
+      y1: Math.max(-1, Math.min(2, Number.isFinite(curve.y1) ? curve.y1 : 0.1)),
+      x2: Math.max(0, Math.min(1, Number.isFinite(curve.x2) ? curve.x2 : 0.75)),
+      y2: Math.max(-1, Math.min(2, Number.isFinite(curve.y2) ? curve.y2 : 1))
+    };
+    updateRigKeyframe(selectedRigKeyframe.id, { easingCurve: bounded });
+  };
+
+  const nudgeSelectedRigKeys = (delta: number) => {
+    if (!selectedRigKeyframeIds.length) return;
+    const result = retimeRigKeyframes(activeRigKeyframes, selectedRigKeyframeIds, delta, sourceFrames);
+    if (!result.applied) {
+      setNotice(result.reason === "frame-conflict" ? "Nudge bị chặn vì actor đã có keyframe tại frame đích." : "Nudge vượt giới hạn scene hoặc không có keyframe được chọn.");
+      return;
+    }
+    setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => index === activeSceneIndex ? { ...scene, rigKeyframes: result.keyframes } : scene) }));
+    const primary = result.keyframes.find((key) => key.id === selectedRigKeyframeId);
+    if (primary && activeScene) setCurrentFrame(mapSourceFrameToOutputFrame(primary.frame, activeScene.beats));
+  };
+
+  const deleteSelectedRigKeys = () => {
+    const selected = new Set(selectedRigKeyframeIds);
+    if (!selected.size) return;
+    const remaining = activeRigKeyframes.filter((key) => !selected.has(key.id));
+    for (const actor of ["vector", "raze"] as const) {
+      if (!remaining.some((key) => key.actor === actor)) {
+        setNotice(`Không thể xóa keyframe cuối cùng của ${actor.toUpperCase()}.`);
+        return;
+      }
+    }
+    setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => index === activeSceneIndex ? { ...scene, rigKeyframes: remaining } : scene) }));
+    const next = remaining.find((key) => key.actor === rigActor);
+    selectOnlyRigKeyframe(next?.id ?? null);
+    if (next && activeScene) setCurrentFrame(mapSourceFrameToOutputFrame(next.frame, activeScene.beats));
+    setNotice(`Đã xóa ${selected.size} pose keyframe.`);
+  };
+
+  const duplicateSelectedRigKeys = () => {
+    if (!selectedRigKeyframeIds.length) return;
+    copyRigSelection();
+    pasteRigSelection();
+  };
+
+  const rippleInsertAtPlayhead = (outputAt: number, amount: number) => {
+    if (!activeScene) return;
+    const at = resolveOutputInsertSourceFrame(outputAt, activeScene.beats);
+    const result = rippleInsertSceneFrames(activeScene, at, amount, frameRate);
+    if ("error" in result) { setNotice(result.error); return; }
+    setStoryboardTracked((current) => {
+      const scenes = current.scenes.map((scene, index) => index === activeSceneIndex ? result.scene : scene);
+      const total = scenes.reduce((sum, scene) => sum + getSceneOutputDurationFrames(scene), 0);
+      return { ...current, scenes, durationSeconds: Math.max(8, Math.ceil(total / frameRate)) };
+    });
+    setCurrentFrame(mapSourceFrameToOutputFrame(at + amount, result.scene.beats));
+    setNotice(`Đã chèn ${amount} frame và ripple tất cả track theo sau.`);
+  };
+
+  const rippleDeleteAtPlayhead = (outputStart: number, outputEnd: number) => {
+    if (!activeScene) return;
+    if (outputStart === outputEnd) {
+      const beatsWithoutHoldFrame = removeHitStopOutputFrame(outputStart, activeScene.beats);
+      if (beatsWithoutHoldFrame) {
+        const nextScene = { ...activeScene, beats: beatsWithoutHoldFrame };
+        setStoryboardTracked((current) => {
+          const scenes = current.scenes.map((scene, index) => index === activeSceneIndex ? nextScene : scene);
+          const total = scenes.reduce((sum, scene) => sum + getSceneOutputDurationFrames(scene), 0);
+          return { ...current, scenes, durationSeconds: Math.max(8, Math.ceil(total / frameRate)) };
+        });
+        const maxFrame = getSceneOutputDurationFrames(nextScene) - 1;
+        setCurrentFrame(Math.min(outputStart, maxFrame));
+        setNotice("Đã xóa một frame hit-stop mà không thay đổi source animation.");
+        return;
+      }
+    }
+    const start = mapOutputFrameToSourceFrame(outputStart, activeScene.beats);
+    const end = mapOutputFrameToSourceFrame(outputEnd, activeScene.beats);
+    const result = rippleDeleteSceneFrames(activeScene, start, end, frameRate);
+    if ("error" in result) { setNotice(result.error); return; }
+    setStoryboardTracked((current) => {
+      const scenes = current.scenes.map((scene, index) => index === activeSceneIndex ? result.scene : scene);
+      const total = scenes.reduce((sum, scene) => sum + getSceneOutputDurationFrames(scene), 0);
+      return { ...current, scenes, durationSeconds: Math.max(8, Math.ceil(total / frameRate)) };
+    });
+    setCurrentFrame(Math.min(mapSourceFrameToOutputFrame(start, result.scene.beats), getSceneOutputDurationFrames(result.scene) - 1));
+    setNotice(`Đã xóa ${Math.abs(result.insertedFrames)} frame và ripple các track.`);
+  };
+
   const ensureEditableKeyframe = (actor: CharacterId) => {
-    const existing = activeRigKeyframes.find((keyframe) => keyframe.actor === actor && keyframe.frame === currentFrame);
+    const editFrame = activeScene ? mapOutputFrameToSourceFrame(currentFrame, activeScene.beats) : currentFrame;
+    const existing = activeRigKeyframes.find((keyframe) => keyframe.actor === actor && keyframe.frame === editFrame);
     if (existing) {
       selectOnlyRigKeyframe(existing.id);
       setRigActor(actor);
       return existing;
     }
-    const pose = evaluateRigPose(activeRigKeyframes, actor, currentFrame, characterProportions[actor]);
-    const keyframe = { ...makeRigKeyframe(actor, currentFrame, pose, `${actor.toUpperCase()} frame ${currentFrame}`), footLocks: activeFootLocks, footLocksMode: "automatic" as const };
+    const pose = evaluateRigPose(activeRigKeyframes, actor, sourceFrame, characterProportions[actor]);
+    const keyframe = { ...makeRigKeyframe(actor, editFrame, pose, `${actor.toUpperCase()} frame ${editFrame}`), footLocks: activeFootLocks, footLocksMode: "automatic" as const };
     const next = [...activeRigKeyframes, keyframe].sort((a, b) => a.frame - b.frame);
     setStoryboardTracked((current) => ({
       ...current,
@@ -1333,9 +1629,10 @@ export function Studio() {
     const currentProject = storyboardRef.current;
     const scene = currentProject.scenes[activeSceneIndex];
     if (!scene) return;
+    const editFrame = mapOutputFrameToSourceFrame(currentFrame, scene.beats);
     const keys = ensureRigKeyframes(scene.rigKeyframes, scene.beats, scene.durationFrames);
-    let keyframe = keys.find((item) => item.actor === actor && item.frame === currentFrame);
-    if (!keyframe) keyframe = { ...makeRigKeyframe(actor, currentFrame, evaluateRigPose(keys, actor, currentFrame, characterProportions[actor]), `${actor.toUpperCase()} frame ${currentFrame}`), footLocksMode: "automatic" };
+    let keyframe = keys.find((item) => item.actor === actor && item.frame === editFrame);
+    if (!keyframe) keyframe = { ...makeRigKeyframe(actor, editFrame, evaluateRigPose(keys, actor, editFrame, characterProportions[actor]), `${actor.toUpperCase()} frame ${editFrame}`), footLocksMode: "automatic" };
     const nextKeys = [...keys.filter((item) => item.id !== keyframe?.id), {
       ...keyframe,
       pose,
@@ -1353,7 +1650,7 @@ export function Studio() {
   const toggleFootLock = (side: "leftFoot" | "rightFoot") => {
     const actor = rigActor;
     const keyframe = ensureEditableKeyframe(actor);
-    const pose = evaluateRigPose(activeRigKeyframes, actor, currentFrame, characterProportions[actor]);
+    const pose = evaluateRigPose(activeRigKeyframes, actor, sourceFrame, characterProportions[actor]);
     const geometry = getRigGeometry(pose, actor, characterProportions[actor]);
     const currentLocks = activeFootLocks ?? {};
     const nextLocks: FootLocks = {
@@ -1370,11 +1667,11 @@ export function Studio() {
       setNotice("Frame phải là một số hữu hạn.");
       return;
     }
-    const bounded = Math.max(0, Math.min(totalFrames, Math.round(frame)));
+    const bounded = Math.max(0, Math.min(sourceFrames, Math.round(frame)));
     const duplicate = activeRigKeyframes.some((keyframe) => keyframe.actor === rigActor && keyframe.id !== selectedRigKeyframe.id && keyframe.frame === bounded);
     if (duplicate) { setNotice("Nhân vật đã có keyframe ở frame này. Hãy chọn frame khác."); return; }
     updateRigKeyframe(selectedRigKeyframe.id, { frame: bounded });
-    setCurrentFrame(bounded);
+    setCurrentFrame(activeScene ? mapSourceFrameToOutputFrame(bounded, activeScene.beats) : bounded);
   };
 
   const rebuildRig = () => {
@@ -1400,9 +1697,9 @@ export function Studio() {
     if (!rigClipboardRef.current.length || !activeScene) return;
     const result = pasteRigKeyframes(
       rigClipboardRef.current,
-      currentFrame,
+      sourceFrame,
       activeRigKeyframes,
-      totalFrames,
+      sourceFrames,
       () => globalThis.crypto?.randomUUID?.() ?? `rig-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
     );
     if (!result) {
@@ -1416,7 +1713,7 @@ export function Studio() {
     setSelectedRigKeyframeId(result.pasted[0]?.id ?? null);
     setSelectedRigKeyframeIds(result.pasted.map((keyframe) => keyframe.id));
     setRigActor(result.pasted[0]?.actor ?? rigActor);
-    setCurrentFrame(result.pasted[0]?.frame ?? currentFrame);
+    setCurrentFrame(activeScene && result.pasted[0] ? mapSourceFrameToOutputFrame(result.pasted[0].frame, activeScene.beats) : currentFrame);
     setPlaying(false);
     setNotice(result.offset ? `Pasted ${result.pasted.length} keys ${result.offset} frames later to avoid conflicts.` : `Pasted ${result.pasted.length} keys.`);
   };
@@ -1437,7 +1734,7 @@ export function Studio() {
     setRigActor(keyframe.actor);
     setSelectedRigKeyframeId(keyframe.id);
     setSelectedRigKeyframeIds(ids);
-    setCurrentFrame(keyframe.frame);
+    setCurrentFrame(activeScene ? mapSourceFrameToOutputFrame(keyframe.frame, activeScene.beats) : keyframe.frame);
     setPlaying(false);
     setActivePanel("rig");
     const rect = event.currentTarget.parentElement?.getBoundingClientRect();
@@ -1459,9 +1756,12 @@ export function Studio() {
   const moveRigKeyframeDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
     const drag = rigDragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
-    const delta = Math.round(((event.clientX - drag.startX) / drag.laneWidth) * totalFrames);
+    const outputDelta = Math.round(((event.clientX - drag.startX) / drag.laneWidth) * totalFrames);
+    const primaryOutput = activeScene ? mapSourceFrameToOutputFrame(drag.primaryFrame, activeScene.beats) : drag.primaryFrame;
+    const requestedSource = activeScene ? mapOutputFrameToSourceFrame(primaryOutput + outputDelta, activeScene.beats) : drag.primaryFrame + outputDelta;
+    const delta = requestedSource - drag.primaryFrame;
     if (delta === drag.lastDelta) return;
-    const result = retimeRigKeyframes(drag.baseKeys, drag.selectedIds, delta, totalFrames);
+    const result = retimeRigKeyframes(drag.baseKeys, drag.selectedIds, delta, sourceFrames);
     if (!result.applied) {
       drag.blockedReason = result.reason;
       return;
@@ -1476,7 +1776,7 @@ export function Studio() {
       ...current,
       scenes: current.scenes.map((scene, index) => index === activeSceneIndex ? { ...scene, rigKeyframes: result.keyframes } : scene)
     }));
-    setCurrentFrame(Math.max(0, Math.min(totalFrames, drag.primaryFrame + delta)));
+    setCurrentFrame(Math.max(0, Math.min(totalFrames - 1, primaryOutput + outputDelta)));
   };
 
   const endRigKeyframeDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
@@ -1499,7 +1799,7 @@ export function Studio() {
     };
     window.addEventListener("keydown", onClipboardShortcut);
     return () => window.removeEventListener("keydown", onClipboardShortcut);
-  }, [activePanel, selectedRigKeyframeIds, activeRigKeyframes, currentFrame, totalFrames, activeScene, activeSceneIndex, rigActor]);
+  }, [activePanel, selectedRigKeyframeIds, activeRigKeyframes, currentFrame, totalFrames, sourceFrames, activeScene, activeSceneIndex, rigActor]);
 
   const exportVideo = async (format: "webm" | "mp4" = "webm") => {
     if (!storyboard.scenes.length) return;
@@ -1516,14 +1816,14 @@ export function Studio() {
       scene,
       keyframes: ensureRigKeyframes(scene.rigKeyframes, scene.beats, scene.durationFrames)
     }));
-    const filmFrames = exportScenes.reduce((sum, item) => sum + item.scene.durationFrames, 0);
-    if (!Number.isInteger(filmFrames) || filmFrames < 1 || filmFrames > 60 * 24) {
+    const filmFrames = exportScenes.reduce((sum, item) => sum + getSceneOutputDurationFrames(item.scene), 0);
+    if (!Number.isInteger(filmFrames) || filmFrames < 1 || filmFrames > 60 * frameRate) {
       setError("Tổng thời lượng phim phải nằm trong giới hạn 1–60 giây trước khi xuất.");
       return;
     }
 
     setError("");
-    setNotice(`Đang xuất toàn bộ phim ${format.toUpperCase()} · 1080p · 24 FPS kèm âm thanh chiến đấu. Giữ tab mở cho đến khi hoàn tất.`);
+    setNotice(`Đang xuất toàn bộ phim ${format.toUpperCase()} · 1080p · ${frameRate} FPS kèm âm thanh chiến đấu. Giữ tab mở cho đến khi hoàn tất.`);
     setPlaying(false);
     setExporting(true);
     setExportProgress(0);
@@ -1542,7 +1842,7 @@ export function Studio() {
     }
     // Run the rig/VFX renderer at its native 960×540 logical resolution, then
     // upscale the finished frame once. Rendering 4× as many pixels per frame
-    // was wasting main-thread time and caused the old export to miss 24 FPS.
+    // was wasting main-thread time and caused the old export to miss the selected project FPS.
     exportContext.imageSmoothingEnabled = true;
     exportContext.imageSmoothingQuality = "high";
 
@@ -1555,7 +1855,7 @@ export function Studio() {
     try {
       await preloadDrawingRasterCels(exportScenes.flatMap((item) => item.scene.drawingCels ?? []));
       audioBus = await createCombatAudioBus(masterSfxVolume);
-      const audioEvents = buildAudioCueEvents(exportScenes.map((item) => item.scene), 24);
+      const audioEvents = buildAudioCueEvents(exportScenes.map((item) => item.scene), frameRate);
       // Prepare imported audio tracks now, then start the full score only after MediaRecorder starts.
       // Scheduling an absolute frame again from inside the frame loop would add the elapsed offset twice.
       const importedAudioWarnings: string[] = [];
@@ -1570,8 +1870,8 @@ export function Studio() {
           gain.gain.value = Math.max(0, Math.min(1, track.volume));
           source.connect(gain);
           gain.connect(audioBus!.masterGain);
-          const offsetSeconds = Math.max(0, Math.min(filmFrames / 24, (track.startFrame + sceneOffsetFrames) / 24));
-          const remaining = Math.max(0, filmFrames / 24 - offsetSeconds);
+          const offsetSeconds = Math.max(0, Math.min(filmFrames / frameRate, (track.startFrame + sceneOffsetFrames) / frameRate));
+          const remaining = Math.max(0, filmFrames / frameRate - offsetSeconds);
           if (remaining <= 0) return null;
           return () => {
             const startAt = audioBus!.context.currentTime + 0.05 + offsetSeconds;
@@ -1586,20 +1886,23 @@ export function Studio() {
       };
       const startMusicTrack = await prepareImportedTrack(musicTrack, true);
       const startDialogueTrack = await prepareImportedTrack(dialogueTrack, false);
-      const timedScenes = exportScenes.map(({ scene }) => ({ id: scene.id, durationFrames: scene.durationFrames }));
+      const timedScenes = exportScenes.map(({ scene }) => ({ id: scene.id, durationFrames: getSceneOutputDurationFrames(scene) }));
       const sceneOffsets = new Map<string, number>(timedScenes.map((scene): [string, number] => [scene.id, getSceneFrameOffset(timedScenes, scene.id) ?? -1]));
       const startFoleyTracks = (await Promise.all(foleyTracks.map((track) => {
         if (!track.sceneId) return Promise.resolve(null);
         const sceneOffset = sceneOffsets.get(track.sceneId);
-        return sceneOffset === undefined || sceneOffset < 0 ? Promise.resolve(null) : prepareImportedTrack(track, false, sceneOffset);
+        const owner = exportScenes.find((item) => item.scene.id === track.sceneId)?.scene;
+        if (sceneOffset === undefined || sceneOffset < 0 || !owner) return Promise.resolve(null);
+        const outputLocalFrame = mapSourceFrameToOutputFrame(track.startFrame, owner.beats);
+        return prepareImportedTrack({ ...track, startFrame: outputLocalFrame }, false, sceneOffset);
       }))).filter((start): start is () => void => Boolean(start));
 
-      // Keep the browser's capture clock fixed at 24 FPS. Manual frame-request
+      // Keep the browser's capture clock fixed to the selected project FPS. Manual frame-request
       // timestamps follow render-loop completion time; if the main thread stalls,
-      // that can stretch video timestamps while audio remains on its 24 FPS clock.
+      // that can stretch video timestamps while audio remains on the same project-FPS clock.
       // Automatic capture may repeat/drop visual frames under load, but preserves
       // a stable media timeline so soundtrack and SFX do not drift against video.
-      videoStream = exportCanvas.captureStream(24);
+      videoStream = exportCanvas.captureStream(frameRate);
       const videoTrack = videoStream.getVideoTracks()[0];
       if (!videoTrack) throw new Error("Không thể tạo video track từ canvas.");
 
@@ -1625,11 +1928,11 @@ export function Studio() {
       void stoppedPromise.catch(() => undefined);
 
       recorder.start(1000);
-      scheduleCombatAudio(audioBus, audioEvents, 24, 0.05);
+      scheduleCombatAudio(audioBus, audioEvents, frameRate, 0.05);
       startMusicTrack?.();
       startDialogueTrack?.();
       startFoleyTracks.forEach((start) => start());
-      const frameDurationMs = 1000 / 24;
+      const frameDurationMs = 1000 / frameRate;
       const exportClockStart = performance.now();
       let absoluteFrame = 0;
       let sceneIndex = 0;
@@ -1637,7 +1940,7 @@ export function Studio() {
       let skippedFrames = 0;
       while (absoluteFrame < filmFrames) {
         if (document.hidden) throw new Error("Giữ STICKFORGE ở tab đang hiển thị trong lúc xuất video để tránh sai tốc độ frame.");
-        // Drive the rendered pose from the same wall clock used by the 24 FPS
+        // Drive the rendered pose from the same wall clock used by the project-FPS
         // capture/audio timelines. When rendering falls behind, advance to the
         // current film frame instead of stretching the recording into slow motion.
         const dueFrame = getDueExportFrame(performance.now() - exportClockStart, frameDurationMs, filmFrames);
@@ -1646,14 +1949,14 @@ export function Studio() {
           absoluteFrame = dueFrame;
         }
         while (sceneIndex < exportScenes.length - 1
-          && absoluteFrame >= sceneStartFrame + exportScenes[sceneIndex].scene.durationFrames) {
-          sceneStartFrame += exportScenes[sceneIndex].scene.durationFrames;
+          && absoluteFrame >= sceneStartFrame + getSceneOutputDurationFrames(exportScenes[sceneIndex].scene)) {
+          sceneStartFrame += getSceneOutputDurationFrames(exportScenes[sceneIndex].scene);
           sceneIndex += 1;
         }
         const currentExport = exportScenes[sceneIndex];
         if (!currentExport) throw new Error("Không thể xác định cảnh tại frame xuất hiện tại.");
         const localFrame = absoluteFrame - sceneStartFrame;
-        renderAnimationFrameToCanvas(renderCanvas, localFrame, currentExport.scene.durationFrames, sceneIndex, currentExport.scene.beats, currentExport.keyframes, characterProportions, currentExport.scene.cameraKeyframes, currentExport.scene.environment, currentExport.scene.environmentProps, currentExport.scene.drawingCels, characterLooks, currentExport.scene.characterStyleKeyframes, currentExport.scene.environmentJoints);
+        renderAnimationFrameToCanvas(renderCanvas, localFrame, getSceneOutputDurationFrames(currentExport.scene), sceneIndex, currentExport.scene.beats, currentExport.keyframes, characterProportions, currentExport.scene.cameraKeyframes, currentExport.scene.environment, currentExport.scene.environmentProps, currentExport.scene.drawingCels, characterLooks, currentExport.scene.characterStyleKeyframes, currentExport.scene.environmentJoints);
         exportContext.clearRect(0, 0, exportCanvas.width, exportCanvas.height);
         exportContext.drawImage(renderCanvas, 0, 0, exportCanvas.width, exportCanvas.height);
         absoluteFrame += 1;
@@ -1662,9 +1965,9 @@ export function Studio() {
         }
         const nextFrameDeadline = exportClockStart + absoluteFrame * frameDurationMs;
         // Let the browser compositor observe the freshly drawn canvas before
-        // the next frame. Then wait only for the remainder of this 24 FPS slot.
+        // the next frame. Then wait only for the remainder of this project-FPS slot.
         // If rendering is already late, do not add another full frame of delay.
-        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+        await waitForAnimationPaint();
         const waitMs = nextFrameDeadline - performance.now();
         if (waitMs > 0) await new Promise<void>((resolve) => window.setTimeout(resolve, waitMs));
       }
@@ -1686,11 +1989,13 @@ export function Studio() {
       anchor.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 15_000);
       setExportProgress(100);
-      const frameWarning = skippedFrames > 0 ? ` · ${skippedFrames} frame bị bỏ để giữ nhịp 24 FPS; đóng ứng dụng nặng nếu muốn chuyển động mượt hơn.` : "";
+      const frameWarning = skippedFrames > 0
+        ? ` CẢNH BÁO: recorder đã bỏ ${skippedFrames}/${filmFrames} frame timeline do render trễ; file không đảm bảo giữ đủ frame ở ${frameRate} FPS. Dùng PNG sequence + WAV để có master đủ frame.`
+        : " Recorder không báo bỏ frame, nhưng browser capture vẫn là real-time và chưa được giải mã hậu kiểm như CFR master.";
       const audioWarning = importedAudioWarnings.length > 0
-        ? ` · Bỏ qua ${importedAudioWarnings.length} audio track không giải mã được: ${importedAudioWarnings.slice(0, 3).join(", ")}${importedAudioWarnings.length > 3 ? ", …" : ""}.`
+        ? ` Bỏ qua ${importedAudioWarnings.length} audio track không giải mã được: ${importedAudioWarnings.slice(0, 3).join(", ")}${importedAudioWarnings.length > 3 ? ", …" : ""}.`
         : "";
-      setNotice(`Đã xuất toàn bộ phim · ${filmFrames} frame timeline · ${(filmFrames / 24).toFixed(2)} giây · 1920×1080 · capture target 24 FPS · ${format.toUpperCase()} + synthesized combat SFX.${frameWarning}${audioWarning}`);
+      setNotice(`Đã xuất ${format.toUpperCase()} · 1920×1080 · lịch timeline ${filmFrames} frame / ${(filmFrames / frameRate).toFixed(2)} giây. ${frameWarning}${audioWarning}`);
     } catch (caught) {
       if (recorder && recorder.state !== "inactive") {
         try { recorder.stop(); } catch { /* Ignore a recorder already being stopped. */ }
@@ -1709,6 +2014,157 @@ export function Studio() {
     }
   };
 
+  const exportFrameSequence = async () => {
+    if (!storyboard.scenes.length) return;
+    const exportScenes = storyboard.scenes.map((scene) => ({
+      scene,
+      keyframes: ensureRigKeyframes(scene.rigKeyframes, scene.beats, scene.durationFrames)
+    }));
+    const filmFrames = exportScenes.reduce((sum, item) => sum + getSceneOutputDurationFrames(item.scene), 0);
+    if (!Number.isInteger(filmFrames) || filmFrames < 1 || filmFrames > 60 * frameRate) {
+      setError("Tổng thời lượng phim phải nằm trong giới hạn 1–60 giây trước khi xuất.");
+      return;
+    }
+
+    setError("");
+    setNotice(`Đang chuẩn bị audio mix và chuỗi frame lossless 1920×1080 ở ${frameRate} FPS…`);
+    setPlaying(false);
+    setExporting(true);
+    setExportProgress(0);
+    const exportCanvas = document.createElement("canvas");
+    exportCanvas.width = 1920;
+    exportCanvas.height = 1080;
+    const exportContext = exportCanvas.getContext("2d", { alpha: false });
+    const renderCanvas = document.createElement("canvas");
+    renderCanvas.width = 960;
+    renderCanvas.height = 540;
+    const renderContext = renderCanvas.getContext("2d", { alpha: false });
+    if (!exportContext || !renderContext) {
+      setError("Không thể khởi tạo canvas cho chuỗi frame.");
+      setExporting(false);
+      return;
+    }
+    exportContext.imageSmoothingEnabled = true;
+    exportContext.imageSmoothingQuality = "high";
+
+    const archiveEntries: Array<{ name: string; blob: Blob }> = [];
+    let frameSequenceBytes = 0;
+    try {
+      await preloadDrawingRasterCels(exportScenes.flatMap((item) => item.scene.drawingCels ?? []));
+      const timedScenes = exportScenes.map(({ scene }) => ({ id: scene.id, durationFrames: getSceneOutputDurationFrames(scene) }));
+      const audioTracks = [
+        ...(musicTrack ? [{ ...musicTrack, kind: "music" as const }] : []),
+        ...(dialogueTrack ? [{ ...dialogueTrack, kind: "dialogue" as const }] : []),
+        ...foleyTracks.map((track) => {
+          const owner = exportScenes.find((item) => item.scene.id === track.sceneId)?.scene;
+          return { ...track, startFrame: owner ? mapSourceFrameToOutputFrame(track.startFrame, owner.beats) : track.startFrame, kind: "foley" as const };
+        })
+      ];
+      setNotice("Đang render audio WAV theo đúng frame timeline…");
+      const audioMix = await renderOfflineAudioMix({
+        scenes: timedScenes,
+        tracks: audioTracks,
+        events: buildAudioCueEvents(exportScenes.map((item) => item.scene), frameRate),
+        masterSfxVolume,
+        fps: frameRate,
+        sampleRate: 48000,
+        tailSeconds: 0.55
+      });
+      const wavBlob = encodeAudioBufferToWav(audioMix.buffer);
+      archiveEntries.push({ name: "audio.wav", blob: wavBlob });
+
+      let sceneIndex = 0;
+      let sceneStartFrame = 0;
+      setNotice(`Đang render ${filmFrames} frame theo thứ tự xác định…`);
+      for (let absoluteFrame = 0; absoluteFrame < filmFrames; absoluteFrame += 1) {
+        if (document.hidden) throw new Error("Giữ STICKFORGE ở tab đang hiển thị trong lúc xuất frame sequence để tránh trình duyệt tạm dừng render.");
+        while (sceneIndex < exportScenes.length - 1
+          && absoluteFrame >= sceneStartFrame + getSceneOutputDurationFrames(exportScenes[sceneIndex].scene)) {
+          sceneStartFrame += getSceneOutputDurationFrames(exportScenes[sceneIndex].scene);
+          sceneIndex += 1;
+        }
+        const currentExport = exportScenes[sceneIndex];
+        if (!currentExport) throw new Error(`Không thể xác định scene tại frame ${absoluteFrame}.`);
+        const localFrame = absoluteFrame - sceneStartFrame;
+        renderAnimationFrameToCanvas(renderCanvas, localFrame, getSceneOutputDurationFrames(currentExport.scene), sceneIndex, currentExport.scene.beats, currentExport.keyframes, characterProportions, currentExport.scene.cameraKeyframes, currentExport.scene.environment, currentExport.scene.environmentProps, currentExport.scene.drawingCels, characterLooks, currentExport.scene.characterStyleKeyframes, currentExport.scene.environmentJoints);
+        exportContext.clearRect(0, 0, exportCanvas.width, exportCanvas.height);
+        exportContext.drawImage(renderCanvas, 0, 0, exportCanvas.width, exportCanvas.height);
+        const frameBlob = await new Promise<Blob>((resolve, reject) => {
+          exportCanvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error(`Không thể mã hóa PNG tại frame ${absoluteFrame + 1}.`)), "image/png");
+        });
+        frameSequenceBytes += frameBlob.size;
+        if (frameSequenceBytes > MAX_FRAME_SEQUENCE_BYTES) {
+          throw new Error("Frame sequence vượt giới hạn an toàn 512 MiB trong bộ nhớ trình duyệt. Hãy xuất từng phần ngắn hơn hoặc giảm độ phức tạp hình ảnh rồi ghép các phần ở video editor.");
+        }
+        archiveEntries.push({ name: `frames/frame_${String(absoluteFrame + 1).padStart(6, "0")}.png`, blob: frameBlob });
+        if ((absoluteFrame + 1) % 12 === 0 || absoluteFrame + 1 === filmFrames) {
+          setExportProgress(Math.round(((absoluteFrame + 1) / filmFrames) * 85));
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+        }
+      }
+
+      const sceneManifest = exportScenes.map(({ scene }, index) => {
+        const startFrame = exportScenes.slice(0, index).reduce((sum, item) => sum + getSceneOutputDurationFrames(item.scene), 0);
+        const durationFrames = getSceneOutputDurationFrames(scene);
+        return { id: scene.id, title: scene.title, startFrame, endFrameExclusive: startFrame + durationFrames, durationFrames };
+      });
+      const manifest = {
+        format: "stickforge-frame-sequence",
+        formatVersion: 1,
+        projectName,
+        width: 1920,
+        height: 1080,
+        fps: frameRate,
+        frameCount: filmFrames,
+        durationSeconds: filmFrames / frameRate,
+        framePattern: "frames/frame_000001.png",
+        audioFile: "audio.wav",
+        audioSampleRate: audioMix.buffer.sampleRate,
+        audioChannels: audioMix.buffer.numberOfChannels,
+        audioDurationSeconds: audioMix.durationSeconds,
+        audioWarnings: audioMix.warnings,
+        frameSequenceBytes,
+        scenes: sceneManifest
+      };
+      archiveEntries.push({ name: "manifest.json", blob: new Blob([JSON.stringify(manifest, null, 2)], { type: "application/json" }) });
+      archiveEntries.push({ name: "README.txt", blob: new Blob([
+        "STICKFORGE AI — deterministic frame sequence export\n\n",
+        `Frames: ${filmFrames}\nFPS: ${frameRate}\nResolution: 1920x1080\nDuration: ${(filmFrames / frameRate).toFixed(3)} seconds\nPNG frame data: ${frameSequenceBytes} bytes\n\n`,
+        `Import frames/frame_000001.png as an image sequence at ${frameRate} FPS in your video editor.\n`,
+        "Place audio.wav at timeline frame 0. The manifest.json file contains scene offsets and export settings.\n"
+      ], { type: "text/plain;charset=utf-8" }) });
+
+      setNotice("Đang đóng gói frame sequence, WAV và manifest…");
+      setExportProgress(92);
+      const archive = await createStoredZip(archiveEntries);
+      const url = URL.createObjectURL(archive);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      const slug = (projectName || "stickforge-film").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || "stickforge-film";
+      anchor.download = `${slug}-${frameRate}fps-frame-sequence.zip`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      setExportProgress(100);
+      const audioWarning = audioMix.warnings.length
+        ? ` Audio bỏ qua ${audioMix.warnings.length} track không giải mã được: ${audioMix.warnings.slice(0, 3).join(", ")}.`
+        : " Audio WAV đã mix thành công.";
+      setNotice(`Đã xuất ${filmFrames} PNG frame 1920×1080 theo thứ tự chính xác ở ${frameRate} FPS (${(filmFrames / frameRate).toFixed(2)} giây), kèm WAV 48 kHz.${audioWarning}`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Không thể xuất frame sequence.");
+      setNotice("");
+    } finally {
+      exportCanvas.width = 0;
+      exportCanvas.height = 0;
+      renderCanvas.width = 0;
+      renderCanvas.height = 0;
+      archiveEntries.length = 0;
+      setExporting(false);
+      setPlaying(false);
+    }
+  };
+
   const exportProjectFile = () => {
     const snapshot: SavedProject = {
       storyboard,
@@ -1722,7 +2178,7 @@ export function Studio() {
       characterLooks,
       audioTracks: audioTracksForPortableProject(musicTrack, dialogueTrack, foleyTracks)
     };
-    const serialized = serializeProjectFile(snapshot, "2.5.0");
+    const serialized = serializeProjectFile(snapshot, APP_VERSION);
     if (!serialized) {
       setError("Không thể xuất project: dữ liệu không hợp lệ hoặc vượt giới hạn 112 MiB.");
       return;
@@ -1750,6 +2206,23 @@ export function Studio() {
       const result = parseProjectFile(await file.text());
       if (!result.ok) throw new Error(result.error);
       const imported = result.project;
+      const importedAudio = imported.audioTracks;
+      // Resolve portable audio before replacing the active project. A failed
+      // IndexedDB read must never leave the editor half-switched to another file.
+      const [music, dialogue, foley] = importedAudio ? await Promise.all([
+        importedAudio.music ? restoreAudioAsset(importedAudio.music) : Promise.resolve(null),
+        importedAudio.dialogue ? restoreAudioAsset(importedAudio.dialogue) : Promise.resolve(null),
+        Promise.all(importedAudio.foley.map(restoreAudioAsset))
+      ]) : [null, null, [] as Array<ImportedAudioAsset | null>];
+      const restoredFoley = foley.filter((track): track is ImportedAudioAsset => Boolean(track));
+      const missingAudio = Boolean(importedAudio && (
+        (importedAudio.music !== undefined && !music)
+        || (importedAudio.dialogue !== undefined && !dialogue)
+        || importedAudio.foley.length !== restoredFoley.length
+      ));
+      const audioPersistenceFailed = [music, dialogue, ...restoredFoley].some((track) => track && !track.storagePersisted);
+      const audioNeedsRecovery = missingAudio || audioPersistenceFailed;
+
       storyboardRef.current = imported.storyboard;
       setStoryboard(imported.storyboard);
       historyRef.current = { past: [], future: [] };
@@ -1763,30 +2236,23 @@ export function Studio() {
       setSpeed(imported.speed);
       setCharacterProportions(imported.characterProportions);
       setCharacterLooks(imported.characterLooks);
-      const importedAudio = imported.audioTracks;
-      if (importedAudio) {
-        const [music, dialogue, foley] = await Promise.all([
-          importedAudio.music ? restoreAudioAsset(importedAudio.music) : Promise.resolve(null),
-          importedAudio.dialogue ? restoreAudioAsset(importedAudio.dialogue) : Promise.resolve(null),
-          Promise.all(importedAudio.foley.map(restoreAudioAsset))
-        ]);
-        setMusicTrack(music);
-        setDialogueTrack(dialogue);
-        setFoleyTracks(foley.filter((track): track is ImportedAudioAsset => Boolean(track)));
-      } else {
-        setMusicTrack(null);
-        setDialogueTrack(null);
-        setFoleyTracks([]);
-      }
+      setMusicTrack(music);
+      setDialogueTrack(dialogue);
+      setFoleyTracks(restoredFoley);
+      setAudioHydrated(true);
       setActiveSceneIndex(0);
       setSelectedBeatId(imported.storyboard.scenes[0]?.beats[0]?.id ?? null);
       setCurrentFrame(0);
       setPlaying(false);
       selectOnlyRigKeyframe(null);
-      setStorageWriteBlocked(false);
-      setNotice(result.legacy
-        ? "Đã import legacy project v0.x và chuyển đổi sang dữ liệu tương thích v2.5.0."
-        : "Đã import project STICKFORGE thành công, bao gồm audio assets nếu có trong file.");
+      setStorageWriteBlocked(audioNeedsRecovery);
+      setNotice(audioNeedsRecovery
+        ? (missingAudio
+          ? "Project đã được import nhưng một số audio asset còn thiếu. Autosave tạm dừng để bảo toàn dữ liệu; hãy import lại audio hoặc mở bản backup có nhúng audio."
+          : "Audio vẫn khả dụng trong phiên hiện tại nhưng IndexedDB không lưu được. Autosave tạm dừng để tránh mất audio khi tải lại; hãy export bản .stickforge portable.")
+        : result.legacy
+          ? "Đã import legacy project v0.x và chuyển đổi sang dữ liệu tương thích v2.7.0."
+          : "Đã import project STICKFORGE thành công, bao gồm audio assets nếu có trong file.");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Không thể import project file.");
     } finally {
@@ -1846,6 +2312,10 @@ export function Studio() {
   };
 
   const loadDemo = () => {
+    setMusicTrack(null);
+    setDialogueTrack(null);
+    setFoleyTracks([]);
+    setAudioHydrated(true);
     setStorageWriteBlocked(false);
     setStoryboardTracked(DEFAULT_STORYBOARD);
     setCharacterProportions({ vector: { ...DEFAULT_CHARACTER_PROPORTIONS.vector }, raze: { ...DEFAULT_CHARACTER_PROPORTIONS.raze } });
@@ -1875,6 +2345,7 @@ export function Studio() {
         <button className={`nav-item ${activePanel === "director" ? "selected" : ""}`} onClick={() => setActivePanel("director")}><WandSparkles size={17} /> AI director</button>
         <button className={`nav-item ${activePanel === "rig" ? "selected" : ""}`} onClick={() => setActivePanel("rig")}><KeyRound size={17} /> Rig & keyframes</button>
         <button className={`nav-item ${activePanel === "combat" ? "selected" : ""}`} onClick={() => setActivePanel("combat")}><Crosshair size={17} /> Combat & shots</button>
+        <button className={`nav-item ${activePanel === "animatic" ? "selected" : ""}`} onClick={() => setActivePanel("animatic")}><Film size={17} /> Animatic & shot review</button>
         <button className={`nav-item ${activePanel === "characters" ? "selected" : ""}`} onClick={() => setActivePanel("characters")}><Library size={17} /> Characters <span className="nav-count">02</span></button>
         <button className={`nav-item ${activePanel === "assets" ? "selected" : ""}`} onClick={() => setActivePanel("assets")}><Layers3 size={17} /> Assets & effects</button>
         <button className={`nav-item ${activePanel === "audio" ? "selected" : ""}`} onClick={() => setActivePanel("audio")}><AudioLines size={17} /> Audio</button>
@@ -1895,7 +2366,7 @@ export function Studio() {
           <p>{groqApiKey ? "Using the key saved in this browser." : "Add your personal Groq key in Settings."}</p>
           <button className="connection-settings" onClick={() => setActivePanel("settings")}>Configure API <ChevronRight size={13} /></button>
         </div>
-        <div className="sidebar-footer"><span>STICKFORGE v2.5.0</span><span>PERSONAL STUDIO</span></div>
+        <div className="sidebar-footer"><span>STICKFORGE v{APP_VERSION}</span><span>PERSONAL STUDIO</span></div>
       </aside>
 
       <main className="main-workspace">
@@ -1906,7 +2377,7 @@ export function Studio() {
             <input ref={projectFileInputRef} className="sr-only" type="file" accept=".stickforge,.json,application/json" onChange={importProjectFile} />
             <button className="project-file-button" title="Import project (.stickforge / legacy JSON)" onClick={() => projectFileInputRef.current?.click()}><FileUp size={15} /><span>Open</span></button>
             <button className="project-file-button" title="Export portable project file" onClick={exportProjectFile}><FileDown size={15} /><span>Save project</span></button>
-            <button className="export-button" onClick={() => void exportVideo("webm")} disabled={exporting}><Download size={15} /> {exporting ? `Exporting ${exportProgress}%…` : "Export full film WebM"}</button><button className="project-file-button" onClick={() => void exportVideo("mp4")} disabled={exporting} title="Export MP4 when the browser supports it">MP4</button>
+            <button className="export-button" onClick={() => void exportVideo("webm")} disabled={exporting}><Download size={15} /> {exporting ? `Exporting ${exportProgress}%…` : "Quick WebM · real-time capture"}</button><button className="project-file-button" onClick={() => void exportVideo("mp4")} disabled={exporting} title="Real-time capture; may drop or repeat frames. Use PNG sequence + WAV for an exact frame master.">MP4 · realtime</button>
           </div>
         </header>
 
@@ -1924,17 +2395,17 @@ export function Studio() {
             <div className="preview-card">
               <div className="preview-toolbar">
                 <div className="preview-title"><span className="live-dot" /> LIVE CANVAS <span className="toolbar-separator">/</span> {activeScene?.title ?? "Scene"}</div>
-                <div className="preview-tools"><button className="small-icon-button" title="Undo (Ctrl+Z)" onClick={undo} disabled={historyCounts.undo === 0}><Undo2 size={15} /></button><button className="small-icon-button" title="Redo (Ctrl+Shift+Z)" onClick={redo} disabled={historyCounts.redo === 0}><Redo2 size={15} /></button><span className="resolution-chip">960 × 540</span><span className="fps-chip">24 FPS</span><button className={`small-icon-button ${onionSkin ? "selected" : ""}`} title="Toggle onion skin" onClick={() => setOnionSkin((value) => !value)}>{onionSkin ? <Eye size={15} /> : <EyeOff size={15} />}</button><button className={`small-icon-button ${smearFrames ? "selected" : ""}`} title="Toggle smear frames" onClick={() => setSmearFrames((value) => !value)}><WandSparkles size={15} /></button><button className={`small-icon-button ${showCombatZones ? "selected" : ""}`} title="Toggle hitbox / hurtbox overlay" onClick={() => setShowCombatZones((value) => !value)}><Crosshair size={15} /></button><button className="small-icon-button" title="Toggle rig collision overlay" onClick={() => setShowCollisions((value) => !value)}><MoreHorizontal size={17} /></button></div>
+                <div className="preview-tools"><button className="small-icon-button" title="Undo (Ctrl+Z)" onClick={undo} disabled={historyCounts.undo === 0}><Undo2 size={15} /></button><button className="small-icon-button" title="Redo (Ctrl+Shift+Z)" onClick={redo} disabled={historyCounts.redo === 0}><Redo2 size={15} /></button><span className="resolution-chip">960 × 540</span><span className="fps-chip">{frameRate} FPS</span><button className={`small-icon-button ${onionSkin ? "selected" : ""}`} title="Toggle onion skin" onClick={() => setOnionSkin((value) => !value)}>{onionSkin ? <Eye size={15} /> : <EyeOff size={15} />}</button><button className={`small-icon-button ${silhouetteMode ? "selected" : ""}`} title="Toggle silhouette / staging view" aria-label="Toggle silhouette view" aria-pressed={silhouetteMode} onClick={() => setSilhouetteMode((value) => !value)}><Eye size={15} /></button><button className={`small-icon-button ${smearFrames ? "selected" : ""}`} title="Toggle smear frames" onClick={() => setSmearFrames((value) => !value)}><WandSparkles size={15} /></button><button className={`small-icon-button ${showCombatZones ? "selected" : ""}`} title="Toggle hitbox / hurtbox overlay" onClick={() => setShowCombatZones((value) => !value)}><Crosshair size={15} /></button><button className="small-icon-button" title="Toggle rig collision overlay" onClick={() => setShowCollisions((value) => !value)}><MoreHorizontal size={17} /></button></div>
               </div>
               <div className="canvas-frame">
-                <AnimationPreview frame={currentFrame} totalFrames={totalFrames} sceneIndex={activeSceneIndex} canvasRef={canvasRef} beats={activeScene?.beats ?? []} keyframes={activeRigKeyframes} showMotionPaths={showMotionPaths} editorActor={rigActor} directManipulation={activePanel === "rig" && directManipulation && !playing} showCollisions={showCollisions} showCombatZones={showCombatZones} selectedBeatId={selectedBeatId} onionSkin={onionSkin} smearFrames={smearFrames} characterProportions={characterProportions} cameraKeyframes={activeScene?.cameraKeyframes} environment={activeScene?.environment} environmentProps={activeScene?.environmentProps} drawingCels={activeScene?.drawingCels} characterLooks={characterLooks} characterStyleKeyframes={activeScene?.characterStyleKeyframes} environmentJoints={activeScene?.environmentJoints} footLocks={activeFootLocks} onEditStart={beginCanvasEdit} onPoseChange={updateCanvasPose} onEditEnd={endStoryboardTransaction} />
-                <div className="canvas-corner-label"><span>SCENE {String(activeSceneIndex + 1).padStart(2, "0")}</span><span>{formatTime(currentFrame)} / {formatTime(totalFrames)}</span></div>
+                <AnimationPreview frame={currentFrame} totalFrames={totalFrames} sceneIndex={activeSceneIndex} canvasRef={canvasRef} beats={activeScene?.beats ?? []} keyframes={activeRigKeyframes} showMotionPaths={showMotionPaths} editorActor={rigActor} directManipulation={activePanel === "rig" && directManipulation && !playing} showCollisions={showCollisions} showCombatZones={showCombatZones} silhouetteMode={silhouetteMode} selectedBeatId={selectedBeatId} onionSkin={onionSkin} smearFrames={smearFrames} characterProportions={characterProportions} cameraKeyframes={activeScene?.cameraKeyframes} environment={activeScene?.environment} environmentProps={activeScene?.environmentProps} drawingCels={activeScene?.drawingCels} characterLooks={characterLooks} characterStyleKeyframes={activeScene?.characterStyleKeyframes} environmentJoints={activeScene?.environmentJoints} footLocks={activeFootLocks} onEditStart={beginCanvasEdit} onPoseChange={updateCanvasPose} onEditEnd={endStoryboardTransaction} />
+                <div className="canvas-corner-label"><span>SCENE {String(activeSceneIndex + 1).padStart(2, "0")}</span><span>{formatTime(currentFrame, frameRate)} / {formatTime(totalFrames, frameRate)}</span></div>
               </div>
               <div className="transport-bar">
                 <div className="transport-left">
                   <button className="transport-button primary" onClick={() => setPlaying((value) => !value)} aria-label={playing ? "Pause" : "Play"}>{playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}</button>
                   <button className="transport-button" onClick={() => { setCurrentFrame(0); setPlaying(false); }} aria-label="Stop"><Square size={13} fill="currentColor" /></button>
-                  <span className="transport-time">{formatTime(currentFrame)}</span>
+                  <span className="transport-time">{formatTime(currentFrame, frameRate)}</span>
                 </div>
                 <div className="transport-center">
                   <label htmlFor="playhead" className="sr-only">Timeline playhead</label>
@@ -1943,7 +2414,7 @@ export function Studio() {
                 <div className="transport-right">
                   <button className={`speed-button ${speed === "fast" ? "chosen" : ""}`} onClick={() => setSpeed("fast")}>1×</button>
                   <button className={`speed-button ${speed === "extreme" ? "chosen" : ""}`} onClick={() => setSpeed("extreme")}>1.35×</button>
-                  <span className="transport-total">{formatTime(totalFrames)}</span>
+                  <span className="transport-total">{formatTime(totalFrames, frameRate)}</span>
                 </div>
               </div>
             </div>
@@ -1963,7 +2434,7 @@ export function Studio() {
               <div className="scene-tabs">
                 {storyboard.scenes.map((scene, index) => (
                   <button key={scene.id} className={`scene-tab ${index === activeSceneIndex ? "active" : ""}`} onClick={() => selectScene(index)}>
-                    <span className="scene-tab-index">{String(index + 1).padStart(2, "0")}</span><span>{scene.title}</span><span className="scene-tab-duration">{(scene.durationFrames / 24).toFixed(1)}s</span>
+                    <span className="scene-tab-index">{String(index + 1).padStart(2, "0")}</span><span>{scene.title}</span><span className="scene-tab-duration">{(getSceneOutputDurationFrames(scene) / frameRate).toFixed(1)}s</span>
                   </button>
                 ))}
               </div>
@@ -1977,13 +2448,15 @@ export function Studio() {
                   {["vector", "raze", "vfx"].map((lane) => (
                     <div className="track-lane" key={lane}>
                       {activeScene?.beats.filter((beat) => lane === "vfx" ? beat.effect && beat.effect.toLowerCase() !== "none" : beat.actor === lane || beat.actor === "both").map((beat) => {
-                        const left = (beat.startFrame / Math.max(1, totalFrames)) * 100;
-                        const width = Math.max(5, ((beat.endFrame - beat.startFrame) / Math.max(1, totalFrames)) * 100);
-                        return <button key={`${lane}-${beat.id}`} className={`timeline-block ${lane} ${selectedBeatId === beat.id ? "selected" : ""}`} style={{ left: `${left}%`, width: `${Math.min(width, 100 - left)}%` }} title={beat.action} onClick={() => { setSelectedBeatId(beat.id); setCurrentFrame(beat.startFrame); setPlaying(false); }}>{lane === "vfx" ? <Sparkles size={10} /> : shortAction(beat.action)}</button>;
+                        const outputStart = mapSourceFrameToOutputFrame(beat.startFrame, activeScene?.beats ?? []);
+                        const outputEnd = mapSourceFrameToOutputFrame(beat.endFrame, activeScene?.beats ?? []);
+                        const left = (outputStart / Math.max(1, totalFrames)) * 100;
+                        const width = Math.max(5, ((outputEnd - outputStart) / Math.max(1, totalFrames)) * 100);
+                        return <button key={`${lane}-${beat.id}`} className={`timeline-block ${lane} ${selectedBeatId === beat.id ? "selected" : ""}`} style={{ left: `${left}%`, width: `${Math.min(width, 100 - left)}%` }} title={beat.action} onClick={() => { setSelectedBeatId(beat.id); setCurrentFrame(mapSourceFrameToOutputFrame(beat.startFrame, activeScene?.beats ?? [])); setPlaying(false); }}>{lane === "vfx" ? <Sparkles size={10} /> : shortAction(beat.action)}</button>;
                       })}
                     </div>
                   ))}
-                  <div className="timeline-ruler"><span>00:00</span><span>{formatTime(Math.floor(totalFrames / 2))}</span><span>{formatTime(totalFrames)}</span></div>
+                  <div className="timeline-ruler"><span>00:00</span><span>{formatTime(Math.floor(totalFrames / 2), frameRate)}</span><span>{formatTime(totalFrames, frameRate)}</span></div>
                 </div>
               </div>
               <div className="rig-track-area">
@@ -1995,7 +2468,7 @@ export function Studio() {
                         <button
                           key={keyframe.id}
                           className={`rig-track-marker ${selectedRigKeyframeIds.includes(keyframe.id) ? "selected" : ""} ${selectedRigKeyframeIds.length > 1 && selectedRigKeyframeIds.includes(keyframe.id) ? "multi-selected" : ""}`}
-                          style={{ left: `${(keyframe.frame / Math.max(1, totalFrames)) * 100}%` }}
+                          style={{ left: `${(mapSourceFrameToOutputFrame(keyframe.frame, activeScene?.beats ?? []) / Math.max(1, totalFrames)) * 100}%` }}
                           title={`${keyframe.label} · F${keyframe.frame} · drag to retime · Shift-click to multi-select`}
                           onPointerDown={(event) => startRigKeyframeDrag(event, keyframe)}
                           onPointerMove={moveRigKeyframeDrag}
@@ -2007,7 +2480,24 @@ export function Studio() {
                   ))}
                 </div>
               </div>
-              <div className="timeline-footer"><span><Clock3 size={13} /> 24 FPS · drag keys to retime · Shift-click multi-select</span><button onClick={addBeat}><Plus size={13} /> Add beat</button></div>
+              <div className="timeline-footer"><span><Clock3 size={13} /> {frameRate} FPS · drag keys to retime · Shift-click multi-select</span><button onClick={() => setShowDopeSheet((value) => !value)}>{showDopeSheet ? "Hide Dope Sheet" : "Open Dope Sheet"}</button><button onClick={addBeat}><Plus size={13} /> Add beat</button></div>
+              {showDopeSheet && activeScene ? <DopeSheet
+                frameRate={frameRate}
+                scene={activeScene}
+                keyframes={activeRigKeyframes}
+                currentFrame={currentFrame}
+                selectedRigKeyframeIds={selectedRigKeyframeIds}
+                activeActor={rigActor}
+                onFrameChange={(frame) => { setCurrentFrame(Math.max(0, Math.min(totalFrames - 1, frame))); setPlaying(false); }}
+                onSelectRigKeyframe={selectRigKeyframe}
+                onSelectBeat={(beat, outputFrame) => { setSelectedBeatId(beat.id); setCurrentFrame(outputFrame); setPlaying(false); }}
+                onAddKeyframe={addRigKeyframe}
+                onNudgeRigKeys={nudgeSelectedRigKeys}
+                onDuplicateRigKeys={duplicateSelectedRigKeys}
+                onDeleteRigKeys={deleteSelectedRigKeys}
+                onRippleInsert={rippleInsertAtPlayhead}
+                onRippleDelete={rippleDeleteAtPlayhead}
+              /> : null}
             </div>
 
             <div className="bottom-strip">
@@ -2019,6 +2509,55 @@ export function Studio() {
           </section>
 
           <aside className="right-column">
+            {activePanel === "animatic" && (
+              <div className="director-panel animatic-workspace">
+                <div className="panel-title-row"><div><div className="eyebrow">FILM PRE-PRODUCTION</div><h2>Animatic & shot review</h2></div><div className="ai-orb"><Film size={17} /></div></div>
+                <p className="panel-description">Duyệt từng shot trước khi chuyển sang final animation. Preview ở giữa màn hình luôn hiển thị scene đang chọn.</p>
+                <div className="animatic-summary-grid">
+                  <div><strong>{storyboard.scenes.length}</strong><span>SHOTS</span></div>
+                  <div><strong>{storyboard.durationSeconds.toFixed(1)}s</strong><span>RUNTIME</span></div>
+                  <div><strong>{storyboard.scenes.filter((scene) => scene.animaticStatus === "approved").length}/{storyboard.scenes.length}</strong><span>APPROVED</span></div>
+                </div>
+                <div className="subsection-heading"><strong>SHOT SEQUENCE</strong><span className="muted-counter">Select a shot to review</span></div>
+                <div className="animatic-shot-list">
+                  {storyboard.scenes.map((scene, index) => {
+                    const status = scene.animaticStatus ?? "draft";
+                    const statusLabel = status === "approved" ? "APPROVED" : status === "review" ? "IN REVIEW" : "DRAFT";
+                    return <button type="button" key={scene.id} className={`animatic-shot-card ${activeSceneIndex === index ? "selected" : ""}`} onClick={() => selectScene(index)}>
+                      <span className="animatic-shot-index">{String(index + 1).padStart(2, "0")}</span>
+                      <span className="animatic-shot-copy"><strong>{scene.title}</strong><small>{(getSceneOutputDurationFrames(scene) / frameRate).toFixed(2)}s · {(scene.shotType ?? "wide").toUpperCase()} · {(scene.transition ?? "cut").toUpperCase()}</small></span>
+                      <span className={`animatic-status ${status}`}>{statusLabel}</span>
+                    </button>;
+                  })}
+                </div>
+                {activeScene ? <>
+                  <div className="panel-separator" />
+                  <div className="subsection-heading"><strong>SHOT {String(activeSceneIndex + 1).padStart(2, "0")} · LAYOUT</strong><span className="muted-counter">{activeScene.durationFrames} frames</span></div>
+                  <div className="field-row">
+                    <label className="field-group"><span className="field-label">SHOT SIZE</span><select className="select-field" value={activeScene.shotType ?? "wide"} onChange={(event) => updateActiveSceneMetadata({ shotType: event.target.value as NonNullable<AnimationScene["shotType"]> })}><option value="establishing">Establishing</option><option value="wide">Wide</option><option value="medium">Medium</option><option value="close-up">Close-up</option><option value="insert">Insert</option><option value="reaction">Reaction</option></select></label>
+                    <label className="field-group"><span className="field-label">TRANSITION OUT</span><select className="select-field" value={activeScene.transition ?? "cut"} onChange={(event) => updateActiveSceneMetadata({ transition: event.target.value as NonNullable<AnimationScene["transition"]> })}><option value="cut">Cut</option><option value="dissolve">Dissolve</option><option value="whip-pan">Whip pan</option><option value="match-cut">Match cut</option><option value="fade">Fade</option></select></label>
+                  </div>
+                  <div className="field-group"><span className="field-label">SHOT PURPOSE / DIRECTOR NOTES</span><textarea key={`${activeScene.id}-${activeScene.shotNotes ?? ""}`} className="text-field animatic-notes" defaultValue={activeScene.shotNotes ?? ""} maxLength={1200} rows={3} placeholder="What must the audience understand or feel in this shot?" onBlur={(event) => { const value = event.currentTarget.value.slice(0, 1200); if (value !== (activeScene.shotNotes ?? "")) updateActiveSceneMetadata({ shotNotes: value }); }} /></div>
+                  <div className="panel-separator" />
+                  <div className="subsection-heading"><strong>ANIMATIC APPROVAL GATES</strong><span className="muted-counter">{Object.values(activeScene.animaticChecks ?? { composition: false, screenDirection: false, timing: false, tempSound: false }).filter(Boolean).length}/4 complete</span></div>
+                  <div className="animatic-check-list">
+                    {([
+                      ["composition", "Composition and silhouette read clearly"],
+                      ["screenDirection", "Screen direction / action axis is consistent"],
+                      ["timing", "Shot length and action rhythm are approved"],
+                      ["tempSound", "Temporary music / dialogue / sound cues are planned"]
+                    ] as const).map(([key, label]) => <label className="animatic-check" key={key}><input type="checkbox" checked={activeScene.animaticChecks?.[key] ?? false} onChange={(event) => updateActiveSceneMetadata({ animaticChecks: { composition: false, screenDirection: false, timing: false, tempSound: false, ...activeScene.animaticChecks, [key]: event.target.checked } })} /><span>{label}</span></label>)}
+                  </div>
+                  <div className="animatic-approval-actions">
+                    <button className="rig-action" onClick={() => updateActiveSceneMetadata({ animaticStatus: "draft" })} disabled={(activeScene.animaticStatus ?? "draft") === "draft"}>Return to draft</button>
+                    <button className="rig-action" onClick={() => updateActiveSceneMetadata({ animaticStatus: "review" })} disabled={(activeScene.animaticStatus ?? "draft") === "review"}>Send to review</button>
+                    <button className="rig-action primary" onClick={() => updateActiveSceneMetadata({ animaticStatus: "approved" })} disabled={Object.values(activeScene.animaticChecks ?? { composition: false, screenDirection: false, timing: false, tempSound: false }).some((checked) => !checked)}>Approve shot</button>
+                  </div>
+                  <p className="settings-help">A shot can only be approved after all four gates are checked. Changing its layout or notes does not silently mark it as approved.</p>
+                </> : <p className="empty-hint">Add a scene to start building the shot sequence.</p>}
+              </div>
+            )}
+
             {activePanel === "settings" && (
               <div className="director-panel settings-panel">
                 <div className="panel-title-row"><div><div className="eyebrow">PERSONAL WORKSPACE</div><h2>Settings</h2></div><div className="ai-orb"><Settings2 size={17} /></div></div>
@@ -2060,7 +2599,7 @@ export function Studio() {
                 <div className="panel-title-row"><div><div className="eyebrow">GROQ POWERED</div><h2>AI director</h2></div><div className="ai-orb"><Sparkles size={17} /></div></div>
                 <p className="panel-description">Turn your idea into a structured fight sequence, ready for the animation engine.</p>
                 <label className="field-label" htmlFor="project-name">PROJECT NAME</label>
-                <input id="project-name" className="text-field" value={projectName} onChange={(event) => setProjectName(event.target.value)} />
+                <input id="project-name" className="text-field" value={projectName} onChange={(event) => updateProjectNameTracked(event.target.value)} />
                 <label className="field-label" htmlFor="idea-input">YOUR IDEA</label>
                 <textarea id="idea-input" className="idea-field" value={idea} onChange={(event) => setIdea(event.target.value)} rows={6} placeholder="Describe the story, environment, action and ending…" />
                 <div className="skill-pack-panel">
@@ -2076,6 +2615,7 @@ export function Studio() {
                   <small className="skill-pack-note">Skill packs become instructions for AI planning. They do not copy existing characters, scenes or assets.</small>
                 </div>
                 <div className="field-row"><div className="field-group"><label className="field-label" htmlFor="duration-select">DURATION</label><div className="select-wrap"><select id="duration-select" className="select-field" value={durationSeconds} onChange={(event) => setDurationSeconds(Number(event.target.value))}>{![8, 12, 20, 30, 45, 60].includes(durationSeconds) && <option value={durationSeconds}>{durationSeconds.toFixed(2)} seconds (saved project)</option>}<option value={8}>8 seconds</option><option value={12}>12 seconds</option><option value={20}>20 seconds</option><option value={30}>30 seconds</option><option value={45}>45 seconds</option><option value={60}>60 seconds</option></select><ChevronDown size={14} /></div></div>
+                  <div className="field-group"><label className="field-label" htmlFor="frame-rate-select">PROJECT FPS</label><div className="select-wrap"><select id="frame-rate-select" className="select-field" value={frameRate} onChange={(event) => changeProjectFrameRate(Number(event.target.value) as FrameRate)}><option value={27}>27 FPS · Cinematic</option><option value={30}>30 FPS · Smooth (recommended)</option>{frameRate === 24 ? <option value={24}>24 FPS · Legacy project</option> : null}</select><ChevronDown size={14} /></div></div>
                   <div className="field-group"><label className="field-label" htmlFor="intensity-select">COMBAT SPEED</label><div className="select-wrap"><select id="intensity-select" className="select-field" value={intensity} onChange={(event) => setIntensity(event.target.value as "high" | "extreme")}><option value="high">Fast</option><option value="extreme">Very fast</option></select><ChevronDown size={14} /></div></div></div>
                 <label className="field-label" htmlFor="model-select">GROQ MODEL</label>
                 <div className="select-wrap model-select-wrap"><select id="model-select" className="select-field" value={model} onChange={(event) => setModel(event.target.value)}>{MODELS.map((item) => <option value={item.value} key={item.value}>{item.label}</option>)}</select><ChevronDown size={14} /></div>
@@ -2084,23 +2624,23 @@ export function Studio() {
                   <div className="subsection-heading"><strong>CAMERA DIRECTOR</strong><span className="muted-counter">FRAME {currentFrame}</span></div>
                   <div className="field-row">
                     <div className="field-group"><label className="field-label" htmlFor="scene-environment">SCENE ENVIRONMENT</label><select id="scene-environment" className="select-field" value={activeScene.environment ?? "training-arena"} onChange={(event) => { const environment = event.target.value as SceneEnvironment; setStoryboardTracked((current) => ({ ...current, scenes: current.scenes.map((scene, index) => index === activeSceneIndex ? { ...scene, environment } : scene) })); }}><option value="training-arena">TRAINING ARENA</option><option value="desktop-world">DESKTOP WORLD</option><option value="voxel-world">VOXEL WORLD</option><option value="neon-city">NEON CITY</option><option value="industrial">INDUSTRIAL</option><option value="abstract-space">ABSTRACT SPACE</option></select></div>
-                    <div className="field-group"><label className="field-label" htmlFor="camera-shot">SHOT SIZE</label><select id="camera-shot" className="select-field" value={evaluateCamera(activeScene.cameraKeyframes, currentFrame).shot} onChange={(event) => { const shot = event.target.value as CameraKeyframe["shot"]; setCameraAtPlayhead({ shot, zoom: SHOT_ZOOM[shot] }); }}>{CAMERA_SHOTS.map((value) => <option key={value} value={value}>{value.replaceAll("-", " ").toUpperCase()}</option>)}</select></div>
-                    <div className="field-group"><label className="field-label" htmlFor="camera-angle">CAMERA ANGLE</label><select id="camera-angle" className="select-field" value={evaluateCamera(activeScene.cameraKeyframes, currentFrame).angle} onChange={(event) => setCameraAtPlayhead({ angle: event.target.value as CameraKeyframe["angle"] })}>{CAMERA_ANGLES.map((value) => <option key={value} value={value}>{value.replaceAll("-", " ").toUpperCase()}</option>)}</select></div>
+                    <div className="field-group"><label className="field-label" htmlFor="camera-shot">SHOT SIZE</label><select id="camera-shot" className="select-field" value={evaluateCamera(activeScene.cameraKeyframes, sourceFrame).shot} onChange={(event) => { const shot = event.target.value as CameraKeyframe["shot"]; setCameraAtPlayhead({ shot, zoom: SHOT_ZOOM[shot] }); }}>{CAMERA_SHOTS.map((value) => <option key={value} value={value}>{value.replaceAll("-", " ").toUpperCase()}</option>)}</select></div>
+                    <div className="field-group"><label className="field-label" htmlFor="camera-angle">CAMERA ANGLE</label><select id="camera-angle" className="select-field" value={evaluateCamera(activeScene.cameraKeyframes, sourceFrame).angle} onChange={(event) => setCameraAtPlayhead({ angle: event.target.value as CameraKeyframe["angle"] })}>{CAMERA_ANGLES.map((value) => <option key={value} value={value}>{value.replaceAll("-", " ").toUpperCase()}</option>)}</select></div>
                   </div>
                   <div className="field-row">
-                    <div className="field-group"><label className="field-label" htmlFor="camera-move">CAMERA MOVE INTO KEY</label><select id="camera-move" className="select-field" value={evaluateCamera(activeScene.cameraKeyframes, currentFrame).move} onChange={(event) => setCameraAtPlayhead({ move: event.target.value as CameraKeyframe["move"] })}>{CAMERA_MOVES.map((value) => <option key={value} value={value}>{value.replaceAll("-", " ").toUpperCase()}</option>)}</select></div>
-                    <div className="field-group"><label className="field-label" htmlFor="camera-zoom">ZOOM</label><input id="camera-zoom" className="text-field compact" type="number" min={0.55} max={2.2} step={0.05} value={Number(evaluateCamera(activeScene.cameraKeyframes, currentFrame).zoom.toFixed(2))} onChange={(event) => setCameraAtPlayhead({ zoom: Math.max(0.55, Math.min(2.2, Number(event.target.value) || 1)) })} /></div>
+                    <div className="field-group"><label className="field-label" htmlFor="camera-move">CAMERA MOVE INTO KEY</label><select id="camera-move" className="select-field" value={evaluateCamera(activeScene.cameraKeyframes, sourceFrame).move} onChange={(event) => setCameraAtPlayhead({ move: event.target.value as CameraKeyframe["move"] })}>{CAMERA_MOVES.map((value) => <option key={value} value={value}>{value.replaceAll("-", " ").toUpperCase()}</option>)}</select></div>
+                    <div className="field-group"><label className="field-label" htmlFor="camera-zoom">ZOOM</label><input id="camera-zoom" className="text-field compact" type="number" min={0.55} max={2.2} step={0.05} value={Number(evaluateCamera(activeScene.cameraKeyframes, sourceFrame).zoom.toFixed(2))} onChange={(event) => setCameraAtPlayhead({ zoom: Math.max(0.55, Math.min(2.2, Number(event.target.value) || 1)) })} /></div>
                   </div>
                   <div className="field-row">
-                    <div className="field-group"><label className="field-label" htmlFor="camera-x">FRAME CENTER X</label><input id="camera-x" className="text-field compact" type="number" min={-300} max={1260} value={Math.round(evaluateCamera(activeScene.cameraKeyframes, currentFrame).x)} onChange={(event) => setCameraAtPlayhead({ x: Math.max(-300, Math.min(1260, Number(event.target.value) || 480)) })} /></div>
-                    <div className="field-group"><label className="field-label" htmlFor="camera-y">FRAME CENTER Y</label><input id="camera-y" className="text-field compact" type="number" min={-200} max={740} value={Math.round(evaluateCamera(activeScene.cameraKeyframes, currentFrame).y)} onChange={(event) => setCameraAtPlayhead({ y: Math.max(-200, Math.min(740, Number(event.target.value) || 270)) })} /></div>
+                    <div className="field-group"><label className="field-label" htmlFor="camera-x">FRAME CENTER X</label><input id="camera-x" className="text-field compact" type="number" min={-300} max={1260} value={Math.round(evaluateCamera(activeScene.cameraKeyframes, sourceFrame).x)} onChange={(event) => setCameraAtPlayhead({ x: Math.max(-300, Math.min(1260, Number(event.target.value) || 480)) })} /></div>
+                    <div className="field-group"><label className="field-label" htmlFor="camera-y">FRAME CENTER Y</label><input id="camera-y" className="text-field compact" type="number" min={-200} max={740} value={Math.round(evaluateCamera(activeScene.cameraKeyframes, sourceFrame).y)} onChange={(event) => setCameraAtPlayhead({ y: Math.max(-200, Math.min(740, Number(event.target.value) || 270)) })} /></div>
                   </div>
                   <div className="field-row">
-                    <label className="field-group"><span className="field-label">3D CAMERA YAW</span><input className="text-field compact" type="number" min={-70} max={70} step={1} value={Math.round(evaluateCamera(activeScene.cameraKeyframes, currentFrame).yaw)} onChange={(event) => setCameraAtPlayhead({ yaw: Math.max(-70, Math.min(70, Number(event.target.value) || 0)) })} /></label>
-                    <label className="field-group"><span className="field-label">3D CAMERA PITCH</span><input className="text-field compact" type="number" min={-65} max={65} step={1} value={Math.round(evaluateCamera(activeScene.cameraKeyframes, currentFrame).pitch)} onChange={(event) => setCameraAtPlayhead({ pitch: Math.max(-65, Math.min(65, Number(event.target.value) || 0)) })} /></label>
+                    <label className="field-group"><span className="field-label">3D CAMERA YAW</span><input className="text-field compact" type="number" min={-70} max={70} step={1} value={Math.round(evaluateCamera(activeScene.cameraKeyframes, sourceFrame).yaw)} onChange={(event) => setCameraAtPlayhead({ yaw: Math.max(-70, Math.min(70, Number(event.target.value) || 0)) })} /></label>
+                    <label className="field-group"><span className="field-label">3D CAMERA PITCH</span><input className="text-field compact" type="number" min={-65} max={65} step={1} value={Math.round(evaluateCamera(activeScene.cameraKeyframes, sourceFrame).pitch)} onChange={(event) => setCameraAtPlayhead({ pitch: Math.max(-65, Math.min(65, Number(event.target.value) || 0)) })} /></label>
                   </div>
-                  <label className="rig-slider"><span>Lens focal length</span><input type="range" min={500} max={1800} step={25} value={Math.round(evaluateCamera(activeScene.cameraKeyframes, currentFrame).focalLength)} onChange={(event) => setCameraAtPlayhead({ focalLength: Number(event.target.value) })} /><output>{Math.round(evaluateCamera(activeScene.cameraKeyframes, currentFrame).focalLength)} px</output></label>
-                  <label className="rig-slider"><span>Camera roll</span><input type="range" min={-20} max={20} step={1} value={Math.round(evaluateCamera(activeScene.cameraKeyframes, currentFrame).roll)} onChange={(event) => setCameraAtPlayhead({ roll: Number(event.target.value) })} /><output>{Math.round(evaluateCamera(activeScene.cameraKeyframes, currentFrame).roll)}°</output></label>
+                  <label className="rig-slider"><span>Lens focal length</span><input type="range" min={500} max={1800} step={25} value={Math.round(evaluateCamera(activeScene.cameraKeyframes, sourceFrame).focalLength)} onChange={(event) => setCameraAtPlayhead({ focalLength: Number(event.target.value) })} /><output>{Math.round(evaluateCamera(activeScene.cameraKeyframes, sourceFrame).focalLength)} px</output></label>
+                  <label className="rig-slider"><span>Camera roll</span><input type="range" min={-20} max={20} step={1} value={Math.round(evaluateCamera(activeScene.cameraKeyframes, sourceFrame).roll)} onChange={(event) => setCameraAtPlayhead({ roll: Number(event.target.value) })} /><output>{Math.round(evaluateCamera(activeScene.cameraKeyframes, sourceFrame).roll)}°</output></label>
                   <div className="field-row"><button className="rig-action" onClick={() => updateCameraAtPlayhead({})}>Add / update keyframe</button><button className="rig-action primary" onClick={applyAutoCinematicCamera}>Auto cinematic coverage</button><button className="rig-action" onClick={resetSceneCamera}>Reset camera</button></div>
                   <div className="panel-separator" />
                   <div className="subsection-heading"><strong>ENVIRONMENT PHYSICS JOINTS</strong><span className="muted-counter">{(activeScene.environmentJoints ?? []).length}/24</span></div>
@@ -2127,7 +2667,21 @@ export function Studio() {
                 </div>
                 {sceneQuality ? <div className="ai-review-card engine-quality-card">
                   <div className="ai-review-score"><strong>ENGINE QA · {sceneQuality.checks.passed}/{sceneQuality.checks.total} CHECKS</strong><b>{sceneQuality.score}/100</b></div>
-                  <p>Deterministic checks of beat timing, target reactions, rig poses, position continuity, VFX and SFX metadata. This does not inspect rendered pixels.</p>
+                  <p>Deterministic checks of beat timing, target reactions, rig poses, position continuity, VFX and SFX metadata. The craft review below checks timeline evidence against the twelve animation principles; it is not a pixel-level or human quality verdict.</p>
+                  <div className="craft-review-block">
+                    <div className="craft-review-heading"><strong>ANIMATION CRAFT · 12 PRINCIPLES</strong><b>{sceneQuality.animationCraft.score}/100</b></div>
+                    <small>{sceneQuality.animationCraft.measurablePrinciples}/12 principles have measurable timeline signals. Solid Drawing and visual Appeal still require human review.</small>
+                    <div className="craft-principle-grid">
+                      {sceneQuality.animationCraft.principles.map((principle) => <div className={`craft-principle ${principle.status}`} key={principle.id}>
+                        <div><strong>{principle.name}</strong><b>{principle.score === null ? (principle.status === "not-applicable" ? "N/A" : "HUMAN REVIEW") : `${principle.score}`}</b></div>
+                        <p>{principle.evidence}</p>
+                        <small>{principle.recommendation}</small>
+                        {principle.beatIds.length ? <div className="craft-evidence-links"><small>BEATS</small>{principle.beatIds.slice(0, 4).map((beatId) => <button type="button" key={beatId} title={`Select ${beatId}`} onClick={() => { const beat = activeScene?.beats.find((item) => item.id === beatId); if (beat && activeScene) { setSelectedBeatId(beat.id); setCurrentFrame(mapSourceFrameToOutputFrame(beat.startFrame, activeScene.beats)); setPlaying(false); } }}>{beatId}</button>)}</div> : null}
+                        {principle.frames.length ? <div className="craft-evidence-links"><small>FRAMES</small>{principle.frames.slice(0, 6).map((frame) => <button type="button" key={frame} title={`Jump to source frame ${frame}`} onClick={() => { setCurrentFrame(mapSourceFrameToOutputFrame(frame, activeScene?.beats ?? [])); setPlaying(false); }}>F{frame}</button>)}</div> : null}
+                      </div>)}
+                    </div>
+                    <small className="craft-review-disclaimer">{sceneQuality.animationCraft.disclaimer}</small>
+                  </div>
                   {sceneQuality.strengths.map((strength, index) => <div className="ai-review-strengths" key={index}><span>✓ {strength}</span></div>)}
                   {sceneQuality.issues.map((issue, index) => <div className={`ai-review-issue ${issue.severity}`} key={`${issue.beatId}-${index}`}><strong>{issue.severity.toUpperCase()} · {issue.category} · {issue.beatId}</strong><span>{issue.problem}</span><small>{issue.recommendation}</small></div>)}
                 </div> : null}
@@ -2159,7 +2713,7 @@ export function Studio() {
                     <div className="field-group"><label className="field-label" htmlFor="beat-action-type">ACTION TYPE</label><div className="select-wrap"><select id="beat-action-type" className="select-field" value={selectedBeat.actionType ?? "attack"} onChange={(event) => updateBeat(selectedBeat.id, { actionType: event.target.value as AnimationBeat["actionType"] })}>{["attack", "defense", "movement", "reaction", "clash", "stance", "environment"].map((value) => <option key={value} value={value}>{value.toUpperCase()}</option>)}</select><ChevronDown size={14} /></div></div>
                     <div className="field-group"><label className="field-label" htmlFor="beat-reaction">REACTION</label><div className="select-wrap"><select id="beat-reaction" className="select-field" value={selectedBeat.reaction ?? "none"} onChange={(event) => updateBeat(selectedBeat.id, { reaction: event.target.value as AnimationBeat["reaction"] })}>{["none", "block", "dodge", "recoil", "heavy-recoil", "launch", "stagger", "counter"].map((value) => <option key={value} value={value}>{value.toUpperCase()}</option>)}</select><ChevronDown size={14} /></div></div>
                   </div>
-                  <div className="field-row"><div className="field-group"><label className="field-label" htmlFor="beat-start">START FRAME</label><input id="beat-start" className="text-field compact" type="number" min={0} max={totalFrames - 1} value={selectedBeat.startFrame} onChange={(event) => updateBeat(selectedBeat.id, { startFrame: Math.max(0, Math.min(totalFrames - 1, Number(event.target.value))) })} /></div><div className="field-group"><label className="field-label" htmlFor="beat-end">END FRAME</label><input id="beat-end" className="text-field compact" type="number" min={1} max={totalFrames} value={selectedBeat.endFrame} onChange={(event) => updateBeat(selectedBeat.id, { endFrame: Math.max(selectedBeat.startFrame + 1, Math.min(totalFrames, Number(event.target.value))) })} /></div></div><div className="field-row"><div className="field-group"><label className="field-label" htmlFor="beat-sound">SOUND CUE</label><select id="beat-sound" className="select-field" value={selectedBeat.sound ?? "none"} onChange={(event) => updateBeat(selectedBeat.id, { sound: event.target.value as AnimationBeat["sound"] })}>{["none", "whoosh", "punch", "kick", "block", "energy", "explosion", "footstep"].map((value) => <option key={value} value={value}>{value.toUpperCase()}</option>)}</select></div><div className="field-group"><label className="field-label" htmlFor="beat-zones">ZONES</label><select id="beat-zones" className="select-field" value={(selectedBeat.combatZones?.enabled ?? true) ? "enabled" : "disabled"} onChange={(event) => updateBeat(selectedBeat.id, { combatZones: { enabled: event.target.value === "enabled", hitRadius: selectedBeat.combatZones?.hitRadius ?? 24, hurtRadius: selectedBeat.combatZones?.hurtRadius ?? 26 } })}><option value="enabled">ENABLED</option><option value="disabled">DISABLED</option></select></div></div>
+                  <div className="field-row"><div className="field-group"><label className="field-label" htmlFor="beat-start">START FRAME</label><input id="beat-start" className="text-field compact" type="number" min={0} max={sourceFrames - 1} value={selectedBeat.startFrame} onChange={(event) => updateBeat(selectedBeat.id, { startFrame: Math.max(0, Math.min(sourceFrames - 1, Number(event.target.value))) })} /></div><div className="field-group"><label className="field-label" htmlFor="beat-end">END FRAME</label><input id="beat-end" className="text-field compact" type="number" min={1} max={sourceFrames} value={selectedBeat.endFrame} onChange={(event) => updateBeat(selectedBeat.id, { endFrame: Math.max(selectedBeat.startFrame + 1, Math.min(sourceFrames, Number(event.target.value))) })} /></div></div><div className="field-row"><div className="field-group"><label className="field-label" htmlFor="beat-sound">SOUND CUE</label><select id="beat-sound" className="select-field" value={selectedBeat.sound ?? "none"} onChange={(event) => updateBeat(selectedBeat.id, { sound: event.target.value as AnimationBeat["sound"] })}>{["none", "whoosh", "punch", "kick", "block", "energy", "explosion", "footstep"].map((value) => <option key={value} value={value}>{value.toUpperCase()}</option>)}</select></div><div className="field-group"><label className="field-label" htmlFor="beat-zones">ZONES</label><select id="beat-zones" className="select-field" value={(selectedBeat.combatZones?.enabled ?? true) ? "enabled" : "disabled"} onChange={(event) => updateBeat(selectedBeat.id, { combatZones: { enabled: event.target.value === "enabled", hitRadius: selectedBeat.combatZones?.hitRadius ?? 24, hurtRadius: selectedBeat.combatZones?.hurtRadius ?? 26 } })}><option value="enabled">ENABLED</option><option value="disabled">DISABLED</option></select></div></div>
                   <div className="shot-regeneration-box">
                     <label className="field-label" htmlFor="shot-regeneration-instruction">REGENERATE THIS SHOT</label>
                     <textarea id="shot-regeneration-instruction" className="text-field compact" rows={3} value={shotRegenerateInstruction} onChange={(event) => setShotRegenerateInstruction(event.target.value)} />
@@ -2180,7 +2734,7 @@ export function Studio() {
                 <div className="subsection-heading"><strong>CHARACTER PROPORTIONS</strong><span className="muted-counter">Saved in project</span></div>
                 <div className="field-row"><div className="field-group"><label className="field-label" htmlFor="proportion-actor">CHARACTER</label><select id="proportion-actor" className="select-field" value={rigActor} onChange={(event) => setRigActor(event.target.value as CharacterId)}><option value="vector">VECTOR</option><option value="raze">RAZE</option></select></div><button className="rig-action" onClick={() => resetCharacterProportions(rigActor)}>Reset DNA</button></div>
                 <div className="rig-slider-list">
-                  {([{ key: "headScale", label: "Head size" }, { key: "torsoScale", label: "Torso length" }, { key: "armScale", label: "Arm length" }, { key: "legScale", label: "Leg length" }, { key: "limbScale", label: "Limb thickness" }] as const).map(({ key, label }) => <label className="rig-slider" key={key}><span>{label}</span><input type="range" min={0.65} max={1.45} step={0.01} value={characterProportions[rigActor][key]} onChange={(event) => updateCharacterProportion(rigActor, key, Number(event.target.value))} /><output>{Math.round(characterProportions[rigActor][key] * 100)}%</output></label>)}
+                  {([{ key: "headScale", label: "Head size" }, { key: "torsoScale", label: "Torso length" }, { key: "shoulderWidth", label: "Shoulder width" }, { key: "neckScale", label: "Neck length" }, { key: "armScale", label: "Arm overall length" }, { key: "upperArmScale", label: "Upper arm" }, { key: "forearmScale", label: "Forearm" }, { key: "legScale", label: "Leg overall length" }, { key: "upperLegScale", label: "Thigh" }, { key: "lowerLegScale", label: "Lower leg" }, { key: "handScale", label: "Hand size" }, { key: "footScale", label: "Foot size" }, { key: "limbScale", label: "Limb thickness" }] as const).map(({ key, label }) => <label className="rig-slider" key={key}><span>{label}</span><input type="range" min={0.65} max={1.45} step={0.01} value={characterProportions[rigActor][key]} onChange={(event) => updateCharacterProportion(rigActor, key, Number(event.target.value))} /><output>{Math.round(characterProportions[rigActor][key] * 100)}%</output></label>)}
                 </div>
                 <div className="panel-separator" />
                 <div className="subsection-heading"><strong>VISUAL IDENTITY</strong><span className="muted-counter">Saved in project</span></div>
@@ -2188,9 +2742,10 @@ export function Studio() {
                   <label className="field-group"><span className="field-label">ACCENT COLOR</span><input className="text-field compact" type="color" value={characterLooks[rigActor].accentColor} onChange={(event) => updateCharacterLook(rigActor, { accentColor: event.target.value.toUpperCase() })} /></label>
                   <label className="field-group"><span className="field-label">FACE DESIGN</span><select className="select-field" value={characterLooks[rigActor].faceStyle} onChange={(event) => updateCharacterLook(rigActor, { faceStyle: event.target.value as CharacterLookSet[CharacterId]["faceStyle"] })}><option value="none">Minimal / blank</option><option value="eyes">Expressive eyes</option><option value="visor">Energy visor</option><option value="angry">Angry expression</option></select></label>
                 </div>
+                <label className="field-group"><span className="field-label">BODY STYLE</span><select className="select-field" value={characterLooks[rigActor].bodyStyle ?? "fluid"} onChange={(event) => updateCharacterLook(rigActor, { bodyStyle: event.target.value as CharacterLookSet[CharacterId]["bodyStyle"] })}><option value="fluid">Fluid / organic</option><option value="classic">Classic stick figure</option><option value="heavy">Heavy / muscular</option></select></label>
                 <label className="field-group"><span className="field-label">HAND DESIGN</span><select className="select-field" value={characterLooks[rigActor].handStyle} onChange={(event) => updateCharacterLook(rigActor, { handStyle: event.target.value as CharacterLookSet[CharacterId]["handStyle"] })}><option value="fist">Combat fist</option><option value="open">Open hand</option><option value="blade">Blade hand</option><option value="energy">Energy palm</option></select></label>
                 <div className="panel-separator" />
-                <div className="subsection-heading"><strong>ACTING KEYS</strong><span className="muted-counter">Frame {currentFrame}</span></div>
+                <div className="subsection-heading"><strong>ACTING KEYS</strong><span className="muted-counter">Source frame {sourceFrame} · output {currentFrame}</span></div>
                 <p className="panel-description">Đặt biểu cảm và cử chỉ tay theo từng frame. Key được giữ cho đến key tiếp theo, phù hợp với nhịp chiến đấu và reaction.</p>
                 <div className="field-row">
                   <label className="field-group"><span className="field-label">FACE EXPRESSION</span><select className="select-field" value={activeCharacterStyle.faceStyle} onChange={(event) => updateCharacterStyleKeyframe(rigActor, { faceStyle: event.target.value as CharacterStyleKeyframe["faceStyle"] })}><option value="none">Neutral / hidden</option><option value="eyes">Focused eyes</option><option value="visor">Energy visor</option><option value="angry">Angry</option></select></label>
@@ -2198,9 +2753,9 @@ export function Studio() {
                 </div>
                 <div className="field-row"><span className="muted-counter">{hasCharacterStyleKeyAtFrame ? "Acting key exists at this frame" : "Using held character style"}</span><button className="rig-action" onClick={() => clearCharacterStyleKeyframe(rigActor)} disabled={!hasCharacterStyleKeyAtFrame}>Clear acting key</button></div>
                 <div className="panel-separator" />
-                <div className="subsection-heading"><strong>FRAME-BY-FRAME VECTOR DRAWING</strong><span className="muted-counter">Frame {currentFrame}</span></div>
+                <div className="subsection-heading"><strong>FRAME-BY-FRAME VECTOR DRAWING</strong><span className="muted-counter">Source frame {sourceFrame} · output {currentFrame}</span></div>
                 <p className="panel-description">Vẽ smear, weapon trail, biểu cảm hoặc chi tiết tùy chỉnh theo từng frame. Nét vẽ được lưu cùng scene và xuất ra video.</p>
-                <FrameDrawingEditor actor={rigActor} frame={currentFrame} strokes={resolveDrawingStrokesAtFrame(activeScene?.drawingCels, rigActor, currentFrame)} rasterDataUrl={resolveRasterDrawingDataAtFrame(activeScene?.drawingCels, rigActor, currentFrame)} rasterLayers={resolveRasterLayersAtFrame(activeScene?.drawingCels, rigActor, currentFrame)} accentColor={characterLooks[rigActor].accentColor} onChange={(strokes) => updateFrameDrawing(rigActor, strokes)} onRasterChange={(dataUrl) => updateFrameRasterDrawing(rigActor, dataUrl)} onRasterLayersChange={(layers) => updateFrameRasterLayers(rigActor, layers)} onEditStart={beginStoryboardTransaction} onEditEnd={endStoryboardTransaction} />
+                <FrameDrawingEditor actor={rigActor} frame={sourceFrame} strokes={resolveDrawingStrokesAtFrame(activeScene?.drawingCels, rigActor, sourceFrame)} rasterDataUrl={resolveRasterDrawingDataAtFrame(activeScene?.drawingCels, rigActor, sourceFrame)} rasterLayers={resolveRasterLayersAtFrame(activeScene?.drawingCels, rigActor, sourceFrame)} accentColor={characterLooks[rigActor].accentColor} onChange={(strokes) => updateFrameDrawing(rigActor, strokes)} onRasterChange={(dataUrl) => updateFrameRasterDrawing(rigActor, dataUrl)} onRasterLayersChange={(layers) => updateFrameRasterLayers(rigActor, layers)} onEditStart={beginStoryboardTransaction} onEditEnd={endStoryboardTransaction} />
                 <div className="panel-separator" />
                 <div className="subsection-heading"><strong>Character rules</strong><ShieldCheck size={15} className="green-icon" /></div>
                 <ul className="rule-list"><li>Keep the same head and limb proportions in every scene.</li><li>VECTOR always uses cyan accents and speed-based movement.</li><li>RAZE always uses red-orange accents and heavy momentum.</li><li>Never swap colors, silhouettes or character identities.</li></ul>
@@ -2212,7 +2767,7 @@ export function Studio() {
               <RigEditor
                 actor={rigActor}
                 onActorChange={(actor) => { setRigActor(actor); selectOnlyRigKeyframe(null); }}
-                frame={currentFrame}
+                frame={sourceFrame}
                 keyframes={activeRigKeyframes}
                 selectedKeyframe={selectedRigKeyframe}
                 selectedKeyframeIds={selectedRigKeyframeIds}
@@ -2225,6 +2780,7 @@ export function Studio() {
                 onUpdatePose={updateSelectedRigPose}
                 onUpdateFrame={updateSelectedRigFrame}
                 onUpdateEasing={(easing) => selectedRigKeyframe && updateRigKeyframe(selectedRigKeyframe.id, { easing })}
+                onUpdateEasingCurve={(easingCurve) => selectedRigKeyframe && updateRigKeyframe(selectedRigKeyframe.id, { easingCurve })}
                 onApplyPosePreset={applyPosePreset}
                 onApplyWalkCycle={applyWalkCycle}
                 onSetMotionCurve={setSelectedMotionCurve}
@@ -2255,6 +2811,27 @@ export function Studio() {
                   <button className={`rig-action ${showCombatZones ? "primary" : ""}`} onClick={() => setShowCombatZones((value) => !value)}><Crosshair size={13} /> {showCombatZones ? "Hide zone overlay" : "Show hitbox / hurtbox"}</button>
                 </div> : <p className="empty-hint">Select a beat in the scene timeline to edit combat zones.</p>}
                 <div className="panel-separator" />
+                <div className="subsection-heading"><strong>PHYSICAL ACTING</strong><span className="muted-counter">Contact & reaction</span></div>
+                {selectedBeat ? <div className="beat-editor">
+                  <div className="field-row">
+                    <div className="field-group"><label className="field-label" htmlFor="beat-attack-limb">ATTACK LIMB</label><select id="beat-attack-limb" className="select-field" value={selectedBeat.attackLimb ?? "right-hand"} onChange={(event) => updateBeat(selectedBeat.id, { attackLimb: event.target.value as AnimationBeat["attackLimb"] })}>{["left-hand", "right-hand", "left-foot", "right-foot", "both-hands", "weapon", "body"].map((value) => <option key={value} value={value}>{value.toUpperCase()}</option>)}</select></div>
+                    <div className="field-group"><label className="field-label" htmlFor="beat-target-region">TARGET REGION</label><select id="beat-target-region" className="select-field" value={selectedBeat.targetRegion ?? "upper-body"} onChange={(event) => updateBeat(selectedBeat.id, { targetRegion: event.target.value as AnimationBeat["targetRegion"] })}>{["head", "upper-body", "core", "left-arm", "right-arm", "left-leg", "right-leg", "environment"].map((value) => <option key={value} value={value}>{value.toUpperCase()}</option>)}</select></div>
+                  </div>
+                  <div className="field-row">
+                    <div className="field-group"><label className="field-label" htmlFor="beat-outcome">CONTACT OUTCOME</label><select id="beat-outcome" className="select-field" value={selectedBeat.contactOutcome ?? (selectedBeat.reaction === "block" ? "blocked" : selectedBeat.reaction === "dodge" ? "dodged" : "hit")} onChange={(event) => updateBeat(selectedBeat.id, { contactOutcome: event.target.value as AnimationBeat["contactOutcome"] })}>{["hit", "blocked", "glancing", "dodged", "clash", "miss"].map((value) => <option key={value} value={value}>{value.toUpperCase()}</option>)}</select></div>
+                    <div className="field-group"><label className="field-label" htmlFor="beat-hitstop">HIT STOP (FRAMES)</label><input id="beat-hitstop" className="text-field compact" type="number" min={0} max={12} value={selectedBeat.hitStopFrames ?? 0} onChange={(event) => updateBeat(selectedBeat.id, { hitStopFrames: Math.max(0, Math.min(12, Math.round(Number(event.target.value) || 0))) })} /></div>
+                  </div>
+                  <div className="combat-phase-strip">
+                    {(() => { const contact = Math.round(selectedBeat.startFrame + (selectedBeat.endFrame - selectedBeat.startFrame) * (selectedBeat.contactRatio ?? 0.68)); const labels = ["ANTICIPATION", "WIND-UP", "DRIVE", "CONTACT", "FOLLOW-THROUGH", "RECOVERY"]; const positions = [selectedBeat.startFrame, selectedBeat.startFrame + (selectedBeat.endFrame - selectedBeat.startFrame) * 0.2, contact - (selectedBeat.endFrame - selectedBeat.startFrame) * 0.08, contact, contact + (selectedBeat.endFrame - selectedBeat.startFrame) * 0.12, selectedBeat.endFrame]; return labels.map((label, index) => <button type="button" key={label} title={`${label} · F${Math.round(positions[index])}`} onClick={() => { setCurrentFrame(mapSourceFrameToOutputFrame(Math.round(positions[index]), activeScene?.beats ?? [])); setPlaying(false); }}>{label}</button>); })()}
+                  </div>
+                </div> : <p className="empty-hint">Select a beat to edit attack limb, target region, contact outcome and hit-stop.</p>}
+                <div className="panel-separator" />
+                <div className="subsection-heading"><strong>FIGHT READABILITY REVIEW</strong><span className="muted-counter">Deterministic checks</span></div>
+                <div className="choreography-review">
+                  {activeScene && analyzeFightChoreography(activeScene).slice(0, 8).map((issue, index) => <button key={`${issue.beatId}-${issue.category}-${index}`} className={`choreo-issue ${issue.severity}`} onClick={() => { const beat = activeScene.beats.find((item) => item.id === issue.beatId); if (beat) { setSelectedBeatId(beat.id); setCurrentFrame(mapSourceFrameToOutputFrame(issue.frame, activeScene.beats)); } setPlaying(false); }}><b>{issue.severity.toUpperCase()} · F{issue.frame}</b><span>{issue.message}</span><small>{issue.recommendation}</small></button>)}
+                  {activeScene && analyzeFightChoreography(activeScene).length === 0 ? <p className="empty-hint">No structural choreography warnings found. Human visual review is still required.</p> : null}
+                </div>
+                <div className="panel-separator" />
                 <button className="rig-action" onClick={() => setActivePanel("director")}>Open AI Director</button>
               </div>
             )}
@@ -2262,14 +2839,15 @@ export function Studio() {
             {activePanel === "audio" && (
               <div className="director-panel">
                 <AudioTimeline
+                  frameRate={frameRate}
                   beats={activeScene?.beats ?? []}
                   durationFrames={totalFrames}
                   selectedBeatId={selectedBeatId}
                   masterVolume={masterSfxVolume}
-                  onMasterVolumeChange={setMasterSfxVolume}
+                  onMasterVolumeChange={setMasterSfxVolumeTracked}
                   musicTrackName={musicTrack?.name ?? ""}
                   dialogueTrackName={dialogueTrack?.name ?? ""}
-                  foleyTracks={foleyTracks.filter((track) => track.sceneId === activeScene?.id).map((track) => ({ id: track.id, name: track.name, volume: track.volume, startFrame: track.startFrame }))}
+                  foleyTracks={foleyTracks.filter((track) => track.sceneId === activeScene?.id).map((track) => ({ id: track.id, name: track.name, volume: track.volume, startFrame: mapSourceFrameToOutputFrame(track.startFrame, activeScene?.beats ?? []) }))}
                   foleyTrackCount={foleyTracks.length}
                   unassignedFoleyTracks={foleyTracks.filter((track) => getUnassignedAudioTrackIds(storyboard.scenes, [track]).length > 0).map((track) => ({ id: track.id, name: track.name }))}
                   onRemoveFoleyTrack={removeFoleyTrack}
@@ -2281,16 +2859,17 @@ export function Studio() {
                   onClearAudio={clearAudioTrack}
                   onTrackVolumeChange={updateAudioTrackVolume}
                   onFoleyStartFrameChange={updateFoleyStartFrame}
-                  onSelectBeat={(beat) => { setSelectedBeatId(beat.id); setCurrentFrame(beat.startFrame); setPlaying(false); }}
+                  onSelectBeat={(beat) => { setSelectedBeatId(beat.id); setCurrentFrame(mapSourceFrameToOutputFrame(beat.startFrame, activeScene?.beats ?? [])); setPlaying(false); }}
                   onUpdateBeat={updateBeat}
                   onPreviewSound={previewSound}
                 />
                 <div className="panel-separator" />
                 <div className="subsection-heading"><strong>OUTPUT FORMATS</strong><span>Browser capability based</span></div>
-                <button className="rig-action primary" onClick={() => void exportVideo("mp4")} disabled={exporting}>Export full film MP4 (when supported)</button>
+                <button className="rig-action primary" onClick={() => void exportVideo("mp4")} disabled={exporting}>Quick MP4 · real-time capture (when supported)</button>
+                <button className="rig-action" onClick={() => void exportFrameSequence()} disabled={exporting}>Export exact {frameRate} FPS · PNG sequence + WAV</button>
                 <button className="rig-action" onClick={() => void exportGif()} disabled={exporting}>Export short silent GIF (max 10s)</button>
                 {exporting ? <div className="export-progress"><div style={{ width: `${exportProgress}%` }} /><span>{exportProgress}%</span></div> : null}
-                <p className="panel-description">MP4 depends on the browser's MediaRecorder codec support. GIF uses 480×270, 12 FPS, 3-3-2 palette and is limited to 10 seconds.</p>
+                <p className="panel-description">Quick MP4/WebM use real-time browser capture and may drop or repeat visual frames under load; they are review copies, not guaranteed constant-frame-rate masters. PNG sequence + WAV renders every frame in order at exactly {frameRate} FPS and is the reliable master fallback. The frame archive is capped at 512 MiB to protect browser memory. GIF uses 480×270, 12 FPS, 3-3-2 palette and is limited to 10 seconds.</p>
               </div>
             )}
 
@@ -2299,6 +2878,7 @@ export function Studio() {
                 <div className="panel-title-row"><div><div className="eyebrow">PRODUCTION LIBRARY</div><h2>Assets & effects</h2></div><div className="ai-orb"><Layers3 size={17} /></div></div>
                 <p className="panel-description">Generate concept images, AI video clips and Foley directly. Review actual rendered frames with a vision model. Provider keys are stored locally in this browser and sent only in request headers.</p>
                 <MediaGenerationPanel
+                  frameRate={frameRate}
                   mediaApiKeys={mediaApiKeys}
                   sceneContext={activeScene ? `Scene: ${activeScene.title}. ${activeScene.summary}. Environment: ${activeScene.environment ?? "training-arena"}. Visible environment props: ${(activeScene.environmentProps ?? []).map((prop) => `${prop.type} ${prop.label}`).join(", ") || "none"}. Main actions: ${activeScene.beats.slice(0, 8).map((beat) => beat.action).join("; ")}. Character canon: VECTOR black with cyan core; RAZE black with red-orange core.` : ""}
                   foleyContext={selectedBeat ? `Action: ${selectedBeat.action}. Move: ${selectedBeat.move}. Target: ${selectedBeat.target}. Impact intensity: ${selectedBeat.impact}/5. Sound cue: ${normalizeBeatMetadata(selectedBeat).sound}. Scene: ${activeScene?.title ?? ""}.` : `Scene: ${activeScene?.title ?? ""}. ${activeScene?.summary ?? ""}`}

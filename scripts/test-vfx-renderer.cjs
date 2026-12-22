@@ -25,6 +25,7 @@ function loadTs(relativePath) {
     if (request === "react") return ReactStub;
     if (request === "react/jsx-runtime") return jsxRuntimeStub;
     if (request === "@/lib/beat-metadata") return loadTs("lib/beat-metadata.ts");
+    if (request === "@/lib/fight-choreography") return loadTs("lib/fight-choreography.ts");
     if (request === "@/lib/drawing-cel") return loadTs("lib/drawing-cel.ts");
     if (request === "@/lib/drawing-raster") return { getDrawingRasterImage() { return null; }, drawRasterLayersAtFrame() {}, preloadDrawingRasterCels: async () => undefined };
     if (request === "@/lib/motion-engine") return loadTs("lib/motion-engine.ts");
@@ -83,6 +84,14 @@ for (const cue of ["speed-trail", "afterimage", "impact-burst", "block-sparks", 
   const marks = countMarks(sample.counts);
   assert.ok(marks > baselineMarks, `${cue} must add visible Canvas drawing operations during its active window`);
 }
+
+// Silhouette/staging mode must preserve the character rig while suppressing authored VFX and atmospheric particles.
+const normalStagingCanvas = makeCanvasCounter();
+renderAnimationFrameToCanvas(normalStagingCanvas.canvas, 18, 24, 0, [{ ...baseBeat, vfx: ["speed-trail", "dust", "energy-aura"] }], keyframes);
+const silhouetteCanvas = makeCanvasCounter();
+renderAnimationFrameToCanvas(silhouetteCanvas.canvas, 18, 24, 0, [{ ...baseBeat, vfx: ["speed-trail", "dust", "energy-aura"] }], keyframes, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true);
+assert.ok(countMarks(silhouetteCanvas.counts) > 0, "silhouette view must continue rendering character poses");
+assert.ok(countMarks(silhouetteCanvas.counts) < countMarks(normalStagingCanvas.counts), "silhouette view must suppress VFX and atmospheric particles so staging remains readable");
 
 const miss = { ...baseBeat, targetActor: "none", reaction: "none", vfx: [] };
 const missKeys = engine.compileBeatsToKeyframes([miss], 24);

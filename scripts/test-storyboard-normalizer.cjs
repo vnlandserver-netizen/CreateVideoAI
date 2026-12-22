@@ -10,6 +10,7 @@ function loadTs(relativePath) {
   }).outputText;
   const module = { exports: {} };
   new Function("require", "module", "exports", compiled)((name) => {
+    if (name === "@/lib/frame-rate") return loadTs("lib/frame-rate.ts");
     if (name === "@/lib/beat-metadata") return loadTs("lib/beat-metadata.ts");
     if (name === "@/lib/camera") return loadTs("lib/camera.ts");
     return require(name);
@@ -54,7 +55,7 @@ const source = {
 };
 
 for (const seconds of [8, 12, 20, 30, 45, 60]) {
-  const normalized = normalizeStoryboardDuration(source, seconds);
+  const normalized = normalizeStoryboardDuration(source, seconds, 24);
   assert.equal(normalized.durationSeconds, seconds);
   assert.equal(normalized.scenes.reduce((sum, scene) => sum + scene.durationFrames, 0), seconds * 24);
   assert.ok(normalized.scenes.every((scene) => scene.durationFrames >= 24));
@@ -75,6 +76,14 @@ for (const seconds of [8, 12, 20, 30, 45, 60]) {
   assert.deepEqual(normalized.characters, ["vector", "raze"]);
   assert.ok(normalized.scenes.every((scene) => scene.id.length <= 96));
   assert.ok(normalized.scenes.every((scene) => scene.beats.every((beat) => beat.id.length <= 96)));
+}
+
+
+for (const fps of [27, 30]) {
+  const normalizedAtRate = normalizeStoryboardDuration(source, 20, fps);
+  assert.equal(normalizedAtRate.frameRate, fps, `normalizer must preserve the requested ${fps} FPS rate`);
+  assert.equal(normalizedAtRate.scenes.reduce((sum, scene) => sum + scene.durationFrames, 0), 20 * fps, `normalizer must create exact ${fps} FPS project duration`);
+  assert.ok(normalizedAtRate.scenes.every((scene) => scene.durationFrames >= fps), `each scene must be at least one second at ${fps} FPS`);
 }
 
 

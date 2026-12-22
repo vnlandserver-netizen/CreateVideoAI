@@ -7,7 +7,8 @@ const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.Scri
 const testModule = { exports: {} };
 new Function("module", "exports", compiled)(testModule, testModule.exports);
 const { getDueExportFrame } = testModule.exports;
-const frameMs = 1000 / 24;
+const studio = fs.readFileSync(path.join(__dirname, "../components/studio.tsx"), "utf8");
+const frameMs = 1000 / 30;
 assert.equal(getDueExportFrame(0, frameMs, 480), 0);
 assert.equal(getDueExportFrame(frameMs * 11.9, frameMs, 480), 11);
 assert.equal(getDueExportFrame(frameMs * 479.1, frameMs, 480), 479);
@@ -16,4 +17,6 @@ assert.equal(getDueExportFrame(frameMs * 900, frameMs, 480), 479, "a severely de
 assert.equal(getDueExportFrame(-100, frameMs, 480), 0, "negative elapsed time clamps to the first frame");
 assert.throws(() => getDueExportFrame(0, 0, 480), RangeError);
 assert.throws(() => getDueExportFrame(0, frameMs, 0), RangeError);
-console.log("Video export timing tests passed (24 FPS due-frame mapping, boundary clamp and guaranteed final frame).");
+assert.match(studio, /function waitForAnimationPaint\(timeoutMs = 250\)/, "real-time export must have a non-RAF fallback when a tab is backgrounded");
+assert.match(studio, /await waitForAnimationPaint\(\)/, "the MediaRecorder loop must use the guarded paint wait");
+console.log("Video export timing tests passed (30 FPS due-frame mapping, boundary clamp, guaranteed final frame and background-tab paint fallback).");

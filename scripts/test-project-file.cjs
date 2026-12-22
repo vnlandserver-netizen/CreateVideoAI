@@ -12,6 +12,7 @@ function loadTs(relativePath) {
   const module = { exports: {} };
   cache.set(absolute, module);
   const localRequire = (request) => {
+    if (request === "@/lib/frame-rate") return loadTs("lib/frame-rate.ts");
     if (request === "@/lib/project-storage") return loadTs("lib/project-storage.ts");
     if (request === "@/lib/beat-metadata") return loadTs("lib/beat-metadata.ts");
     if (request === "@/lib/rig-geometry") return loadTs("lib/rig-geometry.ts");
@@ -33,7 +34,7 @@ const project = {
     ], rigKeyframes: [], environmentProps: [
       { id: "prop-a", type: "crate", x: 120, y: 200, width: 40, height: 40, color: "#1A9CCB", label: "Crate A" },
       { id: "prop-b", type: "block", x: 220, y: 200, width: 40, height: 40, color: "#DD633F", label: "Block B" }
-    ], environmentJoints: [{ id: "joint-a", type: "distance", bodyA: "prop-a", bodyB: "prop-b", restLength: 100, stiffness: 0.82, damping: 0.35 }], drawingCels: [{ id: "cel-1", frame: 24, actor: "vector", rasterLayers: [{ id: "layer-1", name: "Ink", visible: true, opacity: 0.85, dataUrl: "data:image/png;base64,iVBORw0KGgo=" }], strokes: [{ id: "stroke-1", tool: "bezier", color: "#15C5EF", size: 4, points: [{ x: 120, y: 120, pressure: 0.25 }, { x: 160, y: 140, pressure: 0.9 }] }] }], characterStyleKeyframes: [{ id: "acting-1", frame: 48, actor: "vector", faceStyle: "angry", handStyle: "blade" }] }]
+    ], environmentJoints: [{ id: "joint-a", type: "distance", bodyA: "prop-a", bodyB: "prop-b", restLength: 100, stiffness: 0.82, damping: 0.35 }], drawingCels: [{ id: "cel-1", frame: 24, actor: "vector", rasterLayers: [{ id: "layer-1", name: "Ink", visible: true, opacity: 0.85, dataUrl: "data:image/png;base64,iVBORw0KGgo=" }], strokes: [{ id: "stroke-1", tool: "bezier", color: "#15C5EF", size: 4, points: [{ x: 120, y: 120, pressure: 0.25 }, { x: 160, y: 140, pressure: 0.9 }] }] }], characterStyleKeyframes: [{ id: "acting-1", frame: 48, actor: "vector", faceStyle: "angry", handStyle: "blade" }], shotType: "close-up", transition: "match-cut", animaticStatus: "approved", animaticChecks: { composition: true, screenDirection: true, timing: true, tempSound: true }, shotNotes: "Hold the reaction before the counter." }]
   },
   projectName: "VECTOR vs RAZE — Opening", idea: "Original action", durationSeconds: 5, intensity: "extreme", model: "openai/gpt-oss-20b", speed: "fast",
   audioTracks: { music: { id: "music-1", name: "score.wav", volume: 0.42, startFrame: 0, dataBase64: "AAECAw==" }, dialogue: { id: "dialogue-1", name: "voice.wav", volume: 0.8, startFrame: 8, dataBase64: "BAUGBw==" }, foley: [{ id: "foley-1", name: "impact.wav", volume: 0.9, startFrame: 24, sceneId: "scene-1", dataBase64: "CAkKCw==" }] },
@@ -41,6 +42,9 @@ const project = {
 };
 const serialized = projectFile.serializeProjectFile(project, "2.1.2", "2026-12-18T00:00:00.000Z");
 assert.ok(serialized, "valid project serializes");
+const defaultVersionExport = projectFile.serializeProjectFile(project, undefined, "2026-12-22T00:00:00.000Z");
+assert.ok(defaultVersionExport, "project export should work without an explicit appVersion");
+assert.equal(JSON.parse(defaultVersionExport).appVersion, "2.7.0", "the default project envelope version must follow the current release");
 const parsed = projectFile.parseProjectFile(serialized);
 assert.equal(parsed.ok, true);
 assert.equal(parsed.project.projectName, project.projectName);
@@ -54,6 +58,11 @@ assert.equal(parsed.project.audioTracks.dialogue.dataBase64, "BAUGBw==", "dialog
 assert.equal(parsed.project.audioTracks.foley[0].sceneId, "scene-1", "Foley scene assignment must survive project import/export");
 assert.equal(parsed.project.storyboard.scenes[0].drawingCels[0].strokes[0].tool, "bezier", "Bezier vector strokes must survive project import/export");
 assert.equal(parsed.project.storyboard.scenes[0].characterStyleKeyframes[0].faceStyle, "angry", "frame-level acting keys must survive project import/export");
+assert.equal(parsed.project.storyboard.scenes[0].shotType, "close-up", "shot size must survive project import/export");
+assert.equal(parsed.project.storyboard.scenes[0].transition, "match-cut", "shot transition must survive project import/export");
+assert.equal(parsed.project.storyboard.scenes[0].animaticStatus, "approved", "animatic approval state must survive project import/export");
+assert.equal(parsed.project.storyboard.scenes[0].animaticChecks.tempSound, true, "animatic approval gates must survive project import/export");
+assert.equal(parsed.project.storyboard.scenes[0].shotNotes, "Hold the reaction before the counter.", "shot notes must survive project import/export");
 assert.equal(parsed.project.characterLooks.vector.faceStyle, "eyes", "character appearance must survive project import/export");
 assert.equal(parsed.schemaVersion, 1);
 assert.equal(parsed.legacy, false);
@@ -78,6 +87,13 @@ assert.equal(projectFile.serializeProjectFile(invalid), null, "invalid projects 
 const invalidCel = structuredClone(project);
 invalidCel.storyboard.scenes[0].drawingCels[0].strokes[0].points[0].x = 99999;
 assert.equal(projectFile.serializeProjectFile(invalidCel), null, "out-of-bounds vector points must be rejected");
+const invalidAnimatic = structuredClone(project);
+invalidAnimatic.storyboard.scenes[0].animaticStatus = "approved";
+invalidAnimatic.storyboard.scenes[0].animaticChecks = { composition: true, screenDirection: false, timing: true, tempSound: true };
+assert.equal(projectFile.serializeProjectFile(invalidAnimatic), null, "invalid animatic review state must be rejected if approval is incomplete");
+const invalidShotNotes = structuredClone(project);
+invalidShotNotes.storyboard.scenes[0].shotNotes = "x".repeat(1201);
+assert.equal(projectFile.serializeProjectFile(invalidShotNotes), null, "oversized shot notes must be rejected");
 const invalidActingKey = structuredClone(project);
 invalidActingKey.storyboard.scenes[0].characterStyleKeyframes[0].frame = 9999;
 assert.equal(projectFile.serializeProjectFile(invalidActingKey), null, "out-of-range acting keys must be rejected");
@@ -89,7 +105,7 @@ const legacyLook = structuredClone(project);
 delete legacyLook.characterLooks;
 const legacyLookImport = projectFile.parseProjectFile(JSON.stringify(legacyLook));
 assert.equal(legacyLookImport.ok, true, "older autosaves without character look metadata must still migrate");
-assert.equal(legacyLookImport.project.characterLooks.vector.faceStyle, "none", "legacy character styles must receive defaults");
+assert.equal(legacyLookImport.project.characterLooks.vector.faceStyle, "eyes", "legacy character styles must migrate to the improved actor-specific appearance defaults");
 const invalidRasterLayer = structuredClone(project);
 invalidRasterLayer.storyboard.scenes[0].drawingCels[0].rasterLayers.push({ id: "layer-1", name: "Duplicate", visible: true, opacity: 1 });
 assert.equal(projectFile.serializeProjectFile(invalidRasterLayer), null, "duplicate raster layer IDs must be rejected");

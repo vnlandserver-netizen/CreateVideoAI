@@ -19,7 +19,8 @@ function loadTs(relativePath) {
       "@/lib/combat-engine": "lib/combat-engine.ts",
       "@/lib/rig-geometry": "lib/rig-geometry.ts",
       "@/lib/motion-engine": "lib/motion-engine.ts",
-      "@/lib/camera": "lib/camera.ts"
+      "@/lib/camera": "lib/camera.ts",
+      "@/lib/animation-craft-review": "lib/animation-craft-review.ts"
     };
     if (Object.prototype.hasOwnProperty.call(aliases, request)) return aliases[request] ? loadTs(aliases[request]) : {};
     return require(request);
@@ -39,6 +40,8 @@ assert.ok(report.issues.some((issue) => issue.category === "timing"));
 assert.ok(report.issues.some((issue) => issue.category === "continuity"));
 assert.ok(report.issues.some((issue) => issue.category === "variety"));
 assert.ok(report.checks.total > 0 && report.checks.passed < report.checks.total);
+assert.equal(report.animationCraft.principles.length, 12, "Engine QA must include the twelve-principle craft review");
+assert.ok(report.animationCraft.principles.some((principle) => principle.id === "solid-drawing" && principle.status === "manual-review"), "solid drawing must remain a human-review gate");
 const invalidBothAttack = analyzeSceneQuality({ id: "invalid-both", title: "Invalid", summary: "A non-clash beat cannot have both fighters as primary actor", durationFrames: 48, beats: [
   { id: "bad-both-attack", startFrame: 0, endFrame: 24, actor: "both", action: "Double punch", move: "forward strike", target: "opponent", effect: "impact flash", impact: 4, actionType: "attack" }
 ] });

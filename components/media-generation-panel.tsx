@@ -23,6 +23,7 @@ interface MediaGenerationPanelProps {
   mediaApiKeys: MediaApiKeys;
   sceneContext: string;
   foleyContext: string;
+  frameRate: 24 | 27 | 30;
   visionBusy: boolean;
   visionReview: VisionReview | null;
   onAnalyzeRenderedFrames: () => void;
@@ -69,7 +70,7 @@ async function prepareVideoReferenceImage(sourceDataUrl: string): Promise<string
   throw new Error("Reference image remains too large after compression. Generate a simpler concept frame and try again.");
 }
 
-export function MediaGenerationPanel({ mediaApiKeys, sceneContext, foleyContext, visionBusy, visionReview, onAnalyzeRenderedFrames, onFoleyGenerated }: MediaGenerationPanelProps) {
+export function MediaGenerationPanel({ mediaApiKeys, sceneContext, foleyContext, frameRate, visionBusy, visionReview, onAnalyzeRenderedFrames, onFoleyGenerated }: MediaGenerationPanelProps) {
   const authHeaders = (provider: "openRouter" | "runway" | "elevenLabs") => {
     const key = mediaApiKeys[provider].trim();
     const header = provider === "openRouter" ? "x-openrouter-api-key" : provider === "runway" ? "x-runway-api-key" : "x-elevenlabs-api-key";
@@ -285,9 +286,9 @@ export function MediaGenerationPanel({ mediaApiKeys, sceneContext, foleyContext,
         const scale = Math.min(canvas.width / video.videoWidth, canvas.height / video.videoHeight);
         const width = video.videoWidth * scale, height = video.videoHeight * scale;
         context.drawImage(video, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height);
-        frames.push({ frame: Math.round(time * 24), imageDataUrl: canvas.toDataURL("image/jpeg", 0.68) });
+        frames.push({ frame: Math.round(time * frameRate), imageDataUrl: canvas.toDataURL("image/jpeg", 0.68) });
       }
-      const response = await fetch("/api/media/vision", { method: "POST", headers: authHeaders("openRouter"), body: JSON.stringify({ title: "Generated video", frames }), cache: "no-store" });
+      const response = await fetch("/api/media/vision", { method: "POST", headers: authHeaders("openRouter"), body: JSON.stringify({ title: "Generated video", frameRate, frames }), cache: "no-store" });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "Generated video vision review failed.");
       setVideoVisionReview(data.review as VisionReview);

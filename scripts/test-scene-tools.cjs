@@ -6,7 +6,7 @@ const root = path.join(__dirname, "..");
 const source = fs.readFileSync(path.join(root, "lib/scene-tools.ts"), "utf8");
 const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
 const loadedModule = { exports: {} };
-new Function("require", "module", "exports", compiled)((request) => request === "@/lib/types" ? {} : require(request), loadedModule, loadedModule.exports);
+new Function("require", "module", "exports", compiled)((request) => request === "@/lib/types" ? {} : request === "@/lib/frame-rate" ? (() => { const helperSource = fs.readFileSync(path.join(__dirname, "..", "lib/frame-rate.ts"), "utf8"); const helperJs = ts.transpileModule(helperSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText; const helperModule = { exports: {} }; new Function("require", "module", "exports", helperJs)(require, helperModule, helperModule.exports); return helperModule.exports; })() : require(request), loadedModule, loadedModule.exports);
 const { duplicateSceneAt, deleteSceneAt, moveSceneTo } = loadedModule.exports;
 const makePose = () => ({ rootX: 300, rootY: 400, rootRotation: 0, headRotation: 0, torsoRotation: 0, leftUpperArm: 0, leftForearm: 0, rightUpperArm: 0, rightForearm: 0, leftThigh: 0, leftShin: 0, rightThigh: 0, rightShin: 0 });
 const storyboard = {

@@ -15,6 +15,7 @@ function loadTs(relativePath) {
   cache.set(absolute, module);
   const localRequire = (request) => {
     if (request === "@/lib/beat-metadata") return loadTs("lib/beat-metadata.ts");
+    if (request === "@/lib/fight-choreography") return loadTs("lib/fight-choreography.ts");
     if (request === "@/lib/types") return {};
     return require(request);
   };

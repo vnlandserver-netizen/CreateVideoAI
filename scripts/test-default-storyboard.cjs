@@ -34,9 +34,10 @@ assert.equal(classifyMotionFamily(wallRunKick), "kick", "a combat kick that brea
 
 assert.equal(DEFAULT_STORYBOARD.durationSeconds, 20);
 assert.equal(DEFAULT_STORYBOARD.scenes.length, 4);
-assert.equal(DEFAULT_STORYBOARD.scenes.reduce((sum, scene) => sum + scene.durationFrames, 0), 480);
+assert.equal(DEFAULT_STORYBOARD.frameRate, 30);
+assert.equal(DEFAULT_STORYBOARD.scenes.reduce((sum, scene) => sum + scene.durationFrames, 0), 600);
 assert.equal(DEFAULT_STORYBOARD.scenes.reduce((sum, scene) => sum + scene.beats.length, 0), 28);
-assert.ok(DEFAULT_STORYBOARD.scenes.every((scene) => scene.durationFrames === 120));
+assert.ok(DEFAULT_STORYBOARD.scenes.every((scene) => scene.durationFrames === 150));
 assert.ok(DEFAULT_STORYBOARD.scenes.every((scene) => scene.beats.every((beat) => beat.actor === "vector" || beat.actor === "raze")), "default action beats must have a single explicit lead actor");
 assert.ok(DEFAULT_STORYBOARD.scenes.every((scene) => scene.cameraKeyframes?.[0]?.frame === 0 && scene.cameraKeyframes.some((key) => key.frame > 0)), "each demo scene must include a planned camera change");
 assert.ok(DEFAULT_STORYBOARD.scenes.some((scene) => scene.environmentProps?.length), "demo storyboard must contain interactive set dressing");
@@ -45,9 +46,14 @@ function sceneKeysForBreakdown(scene, beat) {
   return keys.find((key) => key.id === `${beat.id}-${beat.actor}-breakdown`);
 }
 
+const craftScores = [];
 for (const scene of DEFAULT_STORYBOARD.scenes) {
   const report = analyzeSceneQuality(scene);
+  craftScores.push(`${scene.id}:${report.animationCraft.score}/100 (${report.animationCraft.measurablePrinciples}/12 measurable; needs work: ${report.animationCraft.principles.filter((item) => item.score !== null && item.status === "needs-work").map((item) => `${item.name} ${item.score}`).join(", ") || "none"})`);
   assert.equal(report.score, 100, `${scene.id} starter scene should clear all deterministic structural QA checks; got ${report.score}/100: ${report.issues.map((issue) => issue.problem).join(" | ")}`);
+  assert.equal(report.animationCraft.principles.length, 12, `${scene.id} must expose all twelve craft diagnostics`);
+  assert.equal(report.animationCraft.principles.find((item) => item.id === "solid-drawing").status, "manual-review", `${scene.id} Solid Drawing must remain a human-review gate`);
+  assert.equal(report.animationCraft.principles.find((item) => item.id === "appeal").status, "manual-review", `${scene.id} Appeal must remain a human-review gate`);
   assert.ok(!report.issues.some((issue) => issue.severity === "critical" || issue.severity === "major"), `${scene.id} starter scene must not retain critical/major QA issues`);
   for (const beat of scene.beats.filter((candidate) => candidate.actionType === "attack" || candidate.actionType === "clash")) {
     assert.ok(beat.actorPose && beat.targetPose, `${beat.id} starter contact beat must contain explicit portable actor/target snapshots`);
@@ -81,7 +87,7 @@ for (const scene of DEFAULT_STORYBOARD.scenes) {
       beat.actor,
       targetPose,
       beat.targetActor,
-      beat.combatZones?.hitRadius ?? 24,
+      beat.combatZones?.hitRadius ?? (24 + Math.max(0, beat.impact - 2) * 3),
       beat.combatZones?.hurtRadius ?? 26,
       undefined,
       undefined,
@@ -134,7 +140,7 @@ for (const actor of ["vector", "raze"]) {
 // Regressions for compiler state hand-off and explicit reaction choreography.
 const rhythmScene = DEFAULT_STORYBOARD.scenes[1];
 const rhythmKeys = compileBeatsToKeyframes(rhythmScene.beats, rhythmScene.durationFrames);
-const idleBeforeNextBeat = rhythmKeys.find((key) => key.id === "demo-14-gap-vector-idle-101");
+const idleBeforeNextBeat = rhythmKeys.filter((key) => key.id.startsWith("demo-14-gap-vector-idle-")).sort((a, b) => a.frame - b.frame).at(-1);
 const nextAnticipation = rhythmKeys.find((key) => key.id === "demo-14-vector-anticipation");
 assert.ok(idleBeforeNextBeat && nextAnticipation, "the beat-gap guard and next anticipation keys must both exist");
 for (const joint of ["leftUpperArm", "leftForearm", "rightUpperArm", "rightForearm"]) {
@@ -154,7 +160,7 @@ const finalScene = DEFAULT_STORYBOARD.scenes[3];
 const finalKeys = compileBeatsToKeyframes(finalScene.beats, finalScene.durationFrames);
 const launchContact = finalKeys.find((key) => key.id === "demo-27-raze-contact");
 const launchFollow = finalKeys.find((key) => key.id === "demo-27-raze-follow");
-const landingSamples = [101, 102].map((frame) => finalKeys.find((key) => key.id === `demo-27-raze-landing-frame-${frame}`));
+const landingSamples = finalKeys.filter((key) => key.id.startsWith("demo-27-raze-landing-frame-")).sort((a, b) => a.frame - b.frame).slice(0, 2);
 const launchLanding = finalKeys.find((key) => key.id === "demo-27-raze-recover");
 assert.ok(launchContact && launchFollow && landingSamples.every(Boolean) && launchLanding, "airborne reaction must contain explicit landing transition samples");
 assert.ok(launchContact.pose.rootY < 350 && launchFollow.pose.rootY > launchContact.pose.rootY, "launch follow-through must begin descending before final landing");
@@ -180,6 +186,6 @@ for (const scene of DEFAULT_STORYBOARD.scenes) {
 }
 assert.ok(maxStep.rootX <= 48, `starter film root X must not jump more than 48 px/frame (max ${maxStep.rootX.toFixed(2)})`);
 assert.ok(maxStep.rootY <= 45, `starter film root Y must not jump more than 45 px/frame (max ${maxStep.rootY.toFixed(2)})`);
-assert.ok(maxStep.joint <= 82, `starter film joint rotation must not jump more than 95°/frame on the shortest angular path (max ${maxStep.joint.toFixed(2)}°)`);
+assert.ok(maxStep.joint <= 60, `starter film joint rotation must not jump more than 60°/frame on the shortest angular path (max ${maxStep.joint.toFixed(2)}°)`);
 
-console.log(`Default storyboard tests passed (4 scenes, 480 frames, 28 beats, 100/100 deterministic structural QA, idle-state continuity, reaction choreography, progressive landing, 13 physical strike contacts, per-frame temporal QA: max ${maxStep.rootX.toFixed(1)}px X / ${maxStep.rootY.toFixed(1)}px Y / ${maxStep.joint.toFixed(1)}° joint step).`);
+console.log(`Default storyboard tests passed (4 scenes, 600 frames, 28 beats, 100/100 structural QA, craft signals ${craftScores.join("; ")}, Solid Drawing/Appeal human-review gates, idle continuity, 13 physical strike contacts, max step ${maxStep.rootX.toFixed(1)}px X / ${maxStep.rootY.toFixed(1)}px Y / ${maxStep.joint.toFixed(1)}°).`);

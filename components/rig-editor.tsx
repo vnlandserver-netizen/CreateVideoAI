@@ -22,6 +22,7 @@ interface RigEditorProps {
   onUpdatePose: (key: keyof RigPose, value: number) => void;
   onUpdateFrame: (frame: number) => void;
   onUpdateEasing: (easing: RigKeyframe["easing"]) => void;
+  onUpdateEasingCurve: (curve: NonNullable<RigKeyframe["easingCurve"]>) => void;
   onApplyPosePreset: (preset: PosePresetId) => void;
   onApplyWalkCycle: (mode: "walk" | "run") => void;
   onSetMotionCurve: (style: "linear" | "arc" | "dash" | "settle") => void;
@@ -39,7 +40,7 @@ interface RigEditorProps {
 export function RigEditor({
   actor, onActorChange, frame, keyframes, selectedKeyframe, selectedKeyframeIds, clipboardCount,
   onCopySelection, onPasteAtPlayhead, onSelectKeyframe,
-  onAddKeyframe, onDeleteKeyframe, onUpdatePose, onUpdateFrame, onUpdateEasing, onApplyPosePreset, onApplyWalkCycle, onSetMotionCurve,
+  onAddKeyframe, onDeleteKeyframe, onUpdatePose, onUpdateFrame, onUpdateEasing, onUpdateEasingCurve, onApplyPosePreset, onApplyWalkCycle, onSetMotionCurve,
   onRebuild, showMotionPaths, onToggleMotionPaths, footLocks, onToggleFootLock, directManipulation, onToggleDirectManipulation, showCollisions, onToggleCollisions
 }: RigEditorProps) {
   const actorFrames = keyframes.filter((keyframe) => keyframe.actor === actor).sort((a, b) => a.frame - b.frame);
@@ -121,6 +122,21 @@ export function RigEditor({
               </select>
             </div>
           </div>
+          <div className="rig-easing-curve">
+            <div className="rig-slider-heading"><strong>CUBIC EASING CURVE</strong><span>Custom temporal interpolation</span></div>
+            <div className="rig-easing-grid">
+              {([
+                ["x1", "P1 X", 0, 1], ["y1", "P1 Y", -1, 2], ["x2", "P2 X", 0, 1], ["y2", "P2 Y", -1, 2]
+              ] as const).map(([key, label, min, max]) => (
+                <label className="rig-easing-control" key={key}>
+                  <span>{label}</span>
+                  <input type="range" min={min} max={max} step={0.01} value={selectedKeyframe.easingCurve?.[key] ?? ({ x1: 0.25, y1: 0.1, x2: 0.75, y2: 1 }[key])} onChange={(event) => onUpdateEasingCurve({ ...(selectedKeyframe.easingCurve ?? { x1: 0.25, y1: 0.1, x2: 0.75, y2: 1 }), [key]: Number(event.target.value) })} />
+                  <output>{(selectedKeyframe.easingCurve?.[key] ?? ({ x1: 0.25, y1: 0.1, x2: 0.75, y2: 1 }[key])).toFixed(2)}</output>
+                </label>
+              ))}
+            </div>
+            <button className="rig-action" onClick={() => onUpdateEasingCurve({ x1: 0.25, y1: 0.1, x2: 0.75, y2: 1 })}>Reset custom curve</button>
+          </div>
 
           <div className="rig-slider-heading"><strong>POSE LIBRARY</strong><span>Apply editable starting poses</span></div>
           <div className="pose-preset-grid">
@@ -140,33 +156,72 @@ export function RigEditor({
           </div>
           <div className="rig-slider-heading"><strong>ROOT & BODY</strong><span>Position / rotation</span></div>
           <div className="rig-slider-list">
-            {RIG_JOINTS.slice(0, 5).map((joint) => (
+            {RIG_JOINTS.filter((joint) => ["rootX", "rootY", "rootRotation", "headRotation", "torsoRotation"].includes(joint.key)).map((joint) => (
               <label className="rig-slider" key={joint.key}>
                 <span>{joint.label}</span>
-                <input type="range" min={joint.min} max={joint.max} step={1} value={selectedKeyframe.pose[joint.key]} onChange={(event) => onUpdatePose(joint.key, Number(event.target.value))} />
-                <output>{Math.round(selectedKeyframe.pose[joint.key])}{joint.unit === "deg" ? "°" : ""}</output>
+                <input type="range" min={joint.min} max={joint.max} step={joint.unit === "px" ? 1 : 0.5} value={selectedKeyframe.pose[joint.key] ?? 0} onChange={(event) => onUpdatePose(joint.key, Number(event.target.value))} />
+                <output>{joint.unit === "deg" ? `${Math.round(selectedKeyframe.pose[joint.key] ?? 0)}°` : Math.round(selectedKeyframe.pose[joint.key] ?? 0)}</output>
               </label>
             ))}
           </div>
 
-          <div className="rig-slider-heading"><strong>ARMS</strong><span>Shoulder / elbow</span></div>
+          <div className="rig-slider-heading"><strong>SPINE & NECK</strong><span>Body acting pivots</span></div>
           <div className="rig-slider-list">
-            {RIG_JOINTS.slice(5, 9).map((joint) => (
+            {RIG_JOINTS.filter((joint) => ["neckRotation", "spineRotation", "pelvisRotation"].includes(joint.key)).map((joint) => (
               <label className="rig-slider" key={joint.key}>
                 <span>{joint.label}</span>
-                <input type="range" min={joint.min} max={joint.max} step={1} value={selectedKeyframe.pose[joint.key]} onChange={(event) => onUpdatePose(joint.key, Number(event.target.value))} />
-                <output>{Math.round(selectedKeyframe.pose[joint.key])}°</output>
+                <input type="range" min={joint.min} max={joint.max} step={0.5} value={selectedKeyframe.pose[joint.key] ?? 0} onChange={(event) => onUpdatePose(joint.key, Number(event.target.value))} />
+                <output>{Math.round(selectedKeyframe.pose[joint.key] ?? 0)}°</output>
               </label>
             ))}
           </div>
 
-          <div className="rig-slider-heading"><strong>LEGS</strong><span>Hip / knee</span></div>
+          <div className="rig-slider-heading"><strong>ARMS & WRISTS</strong><span>Shoulder / elbow / wrist</span></div>
           <div className="rig-slider-list">
-            {RIG_JOINTS.slice(9).map((joint) => (
+            {RIG_JOINTS.filter((joint) => ["leftUpperArm", "leftForearm", "rightUpperArm", "rightForearm", "leftWristRotation", "rightWristRotation"].includes(joint.key)).map((joint) => (
               <label className="rig-slider" key={joint.key}>
                 <span>{joint.label}</span>
-                <input type="range" min={joint.min} max={joint.max} step={1} value={selectedKeyframe.pose[joint.key]} onChange={(event) => onUpdatePose(joint.key, Number(event.target.value))} />
-                <output>{Math.round(selectedKeyframe.pose[joint.key])}°</output>
+                <input type="range" min={joint.min} max={joint.max} step={0.5} value={selectedKeyframe.pose[joint.key] ?? 0} onChange={(event) => onUpdatePose(joint.key, Number(event.target.value))} />
+                <output>{Math.round(selectedKeyframe.pose[joint.key] ?? 0)}°</output>
+              </label>
+            ))}
+          </div>
+
+          <div className="rig-slider-heading"><strong>LEGS & ANKLES</strong><span>Hip / knee / ankle</span></div>
+          <div className="rig-slider-list">
+            {RIG_JOINTS.filter((joint) => ["leftThigh", "leftShin", "rightThigh", "rightShin", "leftAnkleRotation", "rightAnkleRotation"].includes(joint.key)).map((joint) => (
+              <label className="rig-slider" key={joint.key}>
+                <span>{joint.label}</span>
+                <input type="range" min={joint.min} max={joint.max} step={0.5} value={selectedKeyframe.pose[joint.key] ?? 0} onChange={(event) => onUpdatePose(joint.key, Number(event.target.value))} />
+                <output>{Math.round(selectedKeyframe.pose[joint.key] ?? 0)}°</output>
+              </label>
+            ))}
+          </div>
+
+          <div className="rig-slider-heading"><strong>POSE SCULPT · CONTOUR & SHAPE</strong><span>Per-key organic deformation</span></div>
+          <p className="panel-description">These channels deform the silhouette and limb arcs without changing the underlying joint lengths. They interpolate and persist with each rig keyframe.</p>
+          <div className="rig-slider-list">
+            {RIG_JOINTS.filter((joint) => ["torsoBend", "shoulderTilt", "headDeformX", "headDeformY", "leftArmCurve", "rightArmCurve", "leftLegCurve", "rightLegCurve", "leftHandSplay", "rightHandSplay"].includes(joint.key)).map((joint) => {
+              const value = selectedKeyframe.pose[joint.key] ?? (joint.unit === "scale" && joint.key.includes("Hand") ? 0.5 : joint.unit === "scale" ? 1 : 0);
+              const display = joint.unit === "deg" ? `${Math.round(value)}°` : joint.unit === "px" ? `${Math.round(value)}px` : `${Math.round(value * 100)}%`;
+              return <label className="rig-slider" key={joint.key}>
+                <span>{joint.label}</span>
+                <input type="range" min={joint.min} max={joint.max} step={joint.unit === "scale" ? 0.01 : 0.5} value={value} onChange={(event) => onUpdatePose(joint.key, Number(event.target.value))} />
+                <output>{display}</output>
+              </label>;
+            })}
+          </div>
+
+          <div className="rig-slider-heading"><strong>FOOT ROLL & TOE PIVOT</strong><span>Plant, roll and push off</span></div>
+          <div className="rig-slider-list">
+            {([
+              ["leftFootRoll", "Left foot roll"], ["leftToeAngle", "Left toe pivot"],
+              ["rightFootRoll", "Right foot roll"], ["rightToeAngle", "Right toe pivot"]
+            ] as const).map(([key, label]) => (
+              <label className="rig-slider" key={key}>
+                <span>{label}</span>
+                <input type="range" min={-70} max={70} step={1} value={selectedKeyframe.pose[key] ?? 0} onChange={(event) => onUpdatePose(key, Number(event.target.value))} />
+                <output>{Math.round(selectedKeyframe.pose[key] ?? 0)}°</output>
               </label>
             ))}
           </div>

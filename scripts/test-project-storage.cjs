@@ -10,6 +10,7 @@ function loadTs(relativePath) {
   }).outputText;
   const module = { exports: {} };
   new Function("require", "module", "exports", compiled)((name) => {
+    if (name === "@/lib/frame-rate") return loadTs("lib/frame-rate.ts");
     if (name === "@/lib/beat-metadata") return loadTs("lib/beat-metadata.ts");
     if (name === "@/lib/rig-geometry") return loadTs("lib/rig-geometry.ts");
     if (name === "@/lib/camera") return loadTs("lib/camera.ts");

@@ -52,6 +52,9 @@ for (const actor of ["vector", "raze"]) {
 }
 
 const base = engine.DEFAULT_RIG_POSES.vector;
+function pinnedGeometryShoulder(pose, rigGeometry) {
+  return rigGeometry.getRigGeometry(pose, "vector").shoulder;
+}
 const midpoint = engine.interpolatePose(base, { ...base, rootX: 515 }, 0.5);
 assert.equal(midpoint.rootX, 440, "root position should interpolate linearly");
 const wrappedAngle = engine.interpolatePose({ ...base, rightUpperArm: 170 }, { ...base, rightUpperArm: -170 }, 0.5);
@@ -66,6 +69,27 @@ assert.ok(wrappedDrivePose.rightUpperArm >= -180 && wrappedDrivePose.rightUpperA
 assert.ok(Math.abs(Math.sin(wrappedDrivePose.rightUpperArm * Math.PI / 180) - Math.sin(-232.72 * Math.PI / 180)) < 1e-9, "canonicalized joint angles must preserve the same rendered orientation");
 assert.equal(engine.updatePoseValue(base, "leftUpperArm", Number.POSITIVE_INFINITY).leftUpperArm, base.leftUpperArm, "non-finite pose values should be ignored");
 assert.equal(engine.updatePoseValue(base, "rightForearm", Number.NaN).rightForearm, base.rightForearm, "NaN pose values should not enter project state");
+
+const articulatedPose = { ...base, spineRotation: 24, neckRotation: -18, pelvisRotation: 12, leftWristRotation: 28, rightWristRotation: -22, leftAnkleRotation: 16, rightAnkleRotation: -12 };
+const articulatedGeometry = geometry.getRigGeometry(articulatedPose, "vector");
+assert.ok(Math.hypot(articulatedGeometry.shoulder.x - geometry.getRigGeometry(base, "vector").shoulder.x, articulatedGeometry.shoulder.y - geometry.getRigGeometry(base, "vector").shoulder.y) > 1, "spine flex should visibly articulate the upper torso around the pelvis");
+assert.ok(Math.hypot(articulatedGeometry.neck.x - geometry.getRigGeometry(base, "vector").neck.x, articulatedGeometry.neck.y - geometry.getRigGeometry(base, "vector").neck.y) > 1, "neck follow-through should move the neck pivot");
+assert.equal(engine.interpolatePose(base, articulatedPose, 1).spineRotation, 24, "spine articulation must interpolate to its authored key");
+assert.equal(engine.RIG_JOINTS.length, 30, "the rig editor should expose 30 independently controllable pose and shape channels");
+for (const key of ["torsoBend", "shoulderTilt", "headDeformX", "headDeformY", "leftArmCurve", "rightArmCurve", "leftLegCurve", "rightLegCurve", "leftHandSplay", "rightHandSplay"]) {
+  assert.ok(engine.RIG_JOINTS.some((joint) => joint.key === key), `${key} should be editable in the rig editor`);
+}
+const sculptedPose = { ...base, torsoBend: 18, shoulderTilt: -12, headDeformX: 1.2, headDeformY: 0.86, leftArmCurve: 14, rightLegCurve: -12, leftHandSplay: 0.9 };
+const sculptedGeometry = geometry.getRigGeometry(sculptedPose, "vector");
+assert.ok(Math.hypot(sculptedGeometry.shoulder.x - pinnedGeometryShoulder(base, geometry).x, sculptedGeometry.shoulder.y - pinnedGeometryShoulder(base, geometry).y) > 1, "torso contour bend should shift the shoulder silhouette");
+const sculptedMidpoint = engine.interpolatePose(base, sculptedPose, 0.5);
+assert.equal(sculptedMidpoint.torsoBend, 9, "torso contour bend should interpolate continuously");
+assert.equal(sculptedMidpoint.headDeformX, 1.1, "head width should interpolate from neutral scale");
+assert.equal(sculptedMidpoint.leftHandSplay, 0.7, "finger spread should interpolate from neutral spread");
+const legacyShapeMidpoint = engine.interpolatePose({ ...base, headDeformX: undefined, headDeformY: undefined }, { ...base, headDeformX: 1.2, headDeformY: 0.8 }, 0);
+assert.equal(legacyShapeMidpoint.headDeformX, 1, "legacy poses without shape channels must retain neutral head width");
+assert.equal(legacyShapeMidpoint.headDeformY, 1, "legacy poses without shape channels must retain neutral head height");
+assert.ok(engine.RIG_JOINTS.some((joint) => joint.key === "spineRotation"), "spine flex should be editable in the rig editor");
 
 const pinnedGeometry = geometry.getRigGeometry(base, "vector");
 const lock = { leftFoot: pinnedGeometry.leftFoot, rightFoot: pinnedGeometry.rightFoot };
@@ -83,7 +107,7 @@ const plantedMidpoint = engine.evaluateRigPose([keyA, keyB], "vector", 12);
 const plantedMidGeometry = geometry.getRigGeometry(plantedMidpoint, "vector");
 assert.ok(Math.hypot(plantedMidGeometry.leftFoot.x - lock.leftFoot.x, plantedMidGeometry.leftFoot.y - lock.leftFoot.y) < 0.1, "foot planting should be maintained during interpolation");
 
-const handTarget = { x: pinnedGeometry.shoulder.x + 15, y: pinnedGeometry.shoulder.y - 58 };
+const handTarget = { x: pinnedGeometry.rightShoulder.x + 15, y: pinnedGeometry.rightShoulder.y - 58 };
 const aimed = geometry.solveArmToTarget(base, "vector", "right", handTarget);
 const aimedHand = geometry.getRigGeometry(aimed, "vector").rightHand;
 assert.ok(Math.hypot(aimedHand.x - handTarget.x, aimedHand.y - handTarget.y) < 2, "arm IK should reach within the constrained editor joint range");
@@ -535,3 +559,22 @@ const lockInterpolation = engine.evaluateRigFootLocks([
   { ...makeFootKey("anchor-b", 12, 390), footLocks: lockB }
 ], "vector", 6);
 assert.equal(lockInterpolation.leftFoot.x, 310, "foot anchor must not slide/interpolate between world-space positions");
+
+// Cubic easing must be deterministic, endpoint-safe and applied between authored keys.
+const easing = { x1: 0.42, y1: 0.02, x2: 0.58, y2: 0.98 };
+assert.equal(engine.applyCubicBezierEasing(0, easing), 0, "cubic easing must preserve its start endpoint");
+assert.equal(engine.applyCubicBezierEasing(1, easing), 1, "cubic easing must preserve its end endpoint");
+const easedQuarter = engine.applyCubicBezierEasing(0.25, easing);
+const easedThreeQuarter = engine.applyCubicBezierEasing(0.75, easing);
+assert.ok(easedQuarter > 0 && easedQuarter < easedThreeQuarter && easedThreeQuarter < 1, "cubic easing should be monotonic for a standard ease curve");
+const customKeys = [
+  { id: "ease-a", frame: 0, actor: "vector", label: "A", easing: "linear", pose: { ...base } },
+  { id: "ease-b", frame: 24, actor: "vector", label: "B", easing: "linear", easingCurve: easing, pose: { ...base, rootX: base.rootX + 120, leftFootRoll: 28, leftToeAngle: 18 } }
+];
+const customPose = engine.evaluateRigPose(customKeys, "vector", 6);
+assert.ok(customPose.rootX > base.rootX && customPose.rootX < base.rootX + 60, "custom cubic easing must affect interpolated rig position");
+assert.ok(customPose.leftFootRoll > 0 && customPose.leftToeAngle > 0, "foot roll and toe controls must interpolate for existing and new keys");
+const toeStraight = geometry.getRigGeometry({ ...base, leftFootRoll: 0, leftToeAngle: 0 }, "vector");
+const toeRolled = geometry.getRigGeometry({ ...base, leftFootRoll: 32, leftToeAngle: 24 }, "vector");
+assert.ok(Math.hypot(toeStraight.leftToe.x - toeRolled.leftToe.x, toeStraight.leftToe.y - toeRolled.leftToe.y) > 5,
+  "foot roll and toe articulation must visibly change toe geometry");
